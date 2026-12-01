@@ -2,18 +2,12 @@ import React, { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import Swal from 'sweetalert2'
 import { isLineInAppBrowser } from '../lib/codes'
-import {
-  supabase,
-  isSupabaseConfigured,
-  getSupabaseConfig,
-  saveRuntimeSupabaseConfig
-} from '../lib/supabase'
+import { supabase, isSupabaseConfigured } from '../lib/supabase'
 import {
   getCurrentOrganizer,
   signInWithGoogle,
   signInWithEmail,
-  signUpWithEmail,
-  loginAsDemoUser
+  signUpWithEmail
 } from '../lib/dataService'
 import InstallPwaButton from '../components/InstallPwaButton'
 
@@ -22,15 +16,23 @@ export default function LoginPage() {
   const [inLineBrowser, setInLineBrowser] = useState(false)
   const [loading, setLoading] = useState(false)
 
-  // Email 登入／註冊模式（免額外設定 Google Cloud 即可直接啟用正式雲端多租戶帳號）
-  const [authMode, setAuthMode] = useState('signin') // 'signin' | 'signup'
+  const [authMode, setAuthMode] = useState('signin')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
 
   useEffect(() => {
+    // 清除舊有本機測試沙盒殘留狀態，確保一律連線正式雲端環境
+    try {
+      localStorage.removeItem('checkin_pwa_demo_user')
+    } catch {
+      // ignore
+    }
+
     setInLineBrowser(isLineInAppBrowser())
     getCurrentOrganizer().then((user) => {
-      if (user) navigate('/dashboard', { replace: true })
+      if (user && !user.isDemo) {
+        navigate('/dashboard', { replace: true })
+      }
     })
 
     if (!isSupabaseConfigured || !supabase) return
@@ -41,6 +43,30 @@ export default function LoginPage() {
     })
     return () => listener?.subscription?.unsubscribe()
   }, [navigate])
+
+  const handleGoogleLogin = async () => {
+    if (inLineBrowser) {
+      Swal.fire({
+        icon: 'warning',
+        title: '偵測到 LINE 內建瀏覽器',
+        text: 'Google 安全政策會阻擋 LINE 內建瀏覽器登入，請點擊右下角「…」選擇「以預設瀏覽器開啟」（Chrome 或 Safari）後再登入。',
+        confirmButtonColor: '#4f46e5'
+      })
+      return
+    }
+    setLoading(true)
+    try {
+      await signInWithGoogle()
+    } catch (err) {
+      Swal.fire({
+        icon: 'error',
+        title: '無法啟動 Google 登入',
+        text: err.message || '請確認網路連線正常後再試一次',
+        confirmButtonColor: '#4f46e5'
+      })
+      setLoading(false)
+    }
+  }
 
   const handleEmailAuth = async (e) => {
     e.preventDefault()
@@ -80,75 +106,6 @@ export default function LoginPage() {
     }
   }
 
-  const handleGoogleLogin = async () => {
-    if (inLineBrowser) {
-      Swal.fire({
-        icon: 'warning',
-        title: '偵測到 LINE 內建瀏覽器',
-        text: 'Google 安全政策會阻擋 LINE 內建瀏覽器登入，請點擊右下角「…」選擇「以預設瀏覽器開啟」（Chrome 或 Safari）後再登入。',
-        confirmButtonColor: '#4f46e5'
-      })
-      return
-    }
-    setLoading(true)
-    try {
-      await signInWithGoogle()
-    } catch (err) {
-      Swal.fire({
-        icon: 'error',
-        title: '無法啟動 Google 登入',
-        text: err.message || '若尚未設定 Google OAuth 憑證，請直接使用上方 Email 帳號註冊登入！',
-        confirmButtonColor: '#4f46e5'
-      })
-      setLoading(false)
-    }
-  }
-
-  const handleDemoLogin = (roleKey = 'organizerA') => {
-    loginAsDemoUser(roleKey)
-    navigate('/dashboard')
-  }
-
-  const handleOpenCloudSettings = async () => {
-    const current = getSupabaseConfig()
-    const { value: formValues } = await Swal.fire({
-      title: 'Supabase 雲端連線資訊',
-      html: `
-        <div class="text-left space-y-3 text-sm">
-          <p class="text-slate-500 text-xs leading-relaxed">
-            目前連線來源：<strong>${current.source === 'env' ? '正式環境變數 (已連線雲端)' : current.source === 'local' ? '本機自訂金鑰' : '本機體驗模式'}</strong>
-          </p>
-          <div>
-            <label class="block font-semibold text-slate-700 mb-1">Project URL</label>
-            <input id="swal-sb-url" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" placeholder="https://xxxx.supabase.co" value="${current.url || ''}" />
-          </div>
-          <div>
-            <label class="block font-semibold text-slate-700 mb-1">Publishable / Anon Key</label>
-            <input id="swal-sb-key" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" placeholder="sb_publishable_..." value="${current.anonKey || ''}" />
-          </div>
-        </div>
-      `,
-      focusConfirm: false,
-      showCancelButton: true,
-      confirmButtonText: '儲存設定',
-      cancelButtonText: '關閉',
-      confirmButtonColor: '#4f46e5',
-      preConfirm: () => {
-        const url = document.getElementById('swal-sb-url').value.trim()
-        const key = document.getElementById('swal-sb-key').value.trim()
-        if (!url || !key) {
-          Swal.showValidationMessage('請同時填寫 Project URL 與 Key')
-          return false
-        }
-        return { url, key }
-      }
-    })
-
-    if (formValues) {
-      saveRuntimeSupabaseConfig(formValues.url, formValues.key)
-    }
-  }
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-sky-50 via-indigo-50/60 to-violet-100/70 flex flex-col justify-between p-4 sm:p-6">
       <header className="max-w-5xl w-full mx-auto flex items-center justify-between py-2">
@@ -167,14 +124,6 @@ export default function LoginPage() {
         </div>
         <div className="flex items-center gap-2">
           <InstallPwaButton />
-          <button
-            type="button"
-            onClick={handleOpenCloudSettings}
-            title="檢視雲端連線"
-            className="p-2 rounded-xl text-slate-500 hover:text-indigo-600 hover:bg-white/80 transition"
-          >
-            <span className="material-symbols-rounded text-[20px]">settings</span>
-          </button>
         </div>
       </header>
 
@@ -187,7 +136,7 @@ export default function LoginPage() {
             <div className="text-sm leading-relaxed">
               <p className="font-bold text-base">您目前位於 LINE 內建瀏覽器中！</p>
               <p className="mt-1">
-                主辦方管理後台若要使用 Google 登入，請點擊右下角「<strong>…</strong>」選擇「<strong>以預設瀏覽器開啟（Chrome / Safari）</strong>」。
+                主辦方管理後台請點擊右下角「<strong>…</strong>」選擇「<strong>以預設瀏覽器開啟（Chrome / Safari）</strong>」後再進行 Google 登入。
               </p>
             </div>
           </div>
@@ -255,88 +204,26 @@ export default function LoginPage() {
             </div>
           </div>
 
-          {/* 右側：主辦方登入操作區 */}
+          {/* 右側：純淨正式版主辦方登入操作區 */}
           <div className="md:col-span-5 p-7 sm:p-9 flex flex-col justify-center">
-            <div className="text-center mb-4">
-              <h2 className="text-xl font-extrabold text-slate-800">主辦方管理後台</h2>
+            <div className="text-center mb-5">
+              <div className="w-12 h-12 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto mb-2.5">
+                <span className="material-symbols-rounded text-[28px]">admin_panel_settings</span>
+              </div>
+              <h2 className="text-xl font-extrabold text-slate-800">主辦方管理登入</h2>
               <p className="text-xs text-slate-500 mt-1">
                 學員請直接掃描課堂 QR Code，無須在此登入
               </p>
             </div>
 
-            {/* Email 帳號登入／註冊（免設定外部 OAuth 立即可用！） */}
-            {isSupabaseConfigured && (
-              <form onSubmit={handleEmailAuth} className="space-y-3 mb-4">
-                <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 text-xs font-bold">
-                  <button
-                    type="button"
-                    onClick={() => setAuthMode('signin')}
-                    className={`py-1.5 rounded-lg transition ${
-                      authMode === 'signin' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500'
-                    }`}
-                  >
-                    Email 登入
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setAuthMode('signup')}
-                    className={`py-1.5 rounded-lg transition ${
-                      authMode === 'signup' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500'
-                    }`}
-                  >
-                    免費註冊帳號
-                  </button>
-                </div>
-
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="請輸入主辦方 Email 信箱"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-indigo-500 outline-none text-sm"
-                />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder={authMode === 'signup' ? '設定登入密碼（至少 6 碼）' : '請輸入密碼'}
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-indigo-500 outline-none text-sm"
-                />
-                <button
-                  type="submit"
-                  disabled={loading}
-                  className="w-full py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-sm shadow-sm shadow-indigo-200 transition"
-                >
-                  {loading
-                    ? '處理中...'
-                    : authMode === 'signup'
-                      ? '立即註冊主辦方帳號'
-                      : '登入雲端管理後台'}
-                </button>
-              </form>
-            )}
-
-            <div className="relative my-2 flex items-center justify-center">
-              <div className="border-t border-slate-200 w-full" />
-              <span className="bg-white px-2.5 text-[11px] text-slate-400 shrink-0">或</span>
-              <div className="border-t border-slate-200 w-full" />
-            </div>
-
-            {/* Google OAuth 一鍵登入按鈕 */}
+            {/* 推薦首選：Google OAuth 一鍵登入 */}
             <button
               type="button"
-              disabled={loading || !isSupabaseConfigured}
+              disabled={loading}
               onClick={handleGoogleLogin}
-              className={`mt-2 w-full py-3 px-4 rounded-xl font-bold text-xs flex items-center justify-center gap-2.5 shadow-sm border transition ${
-                isSupabaseConfigured
-                  ? 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200 hover:border-indigo-300 cursor-pointer'
-                  : 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
-              }`}
+              className="w-full py-3.5 px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-3 shadow-sm bg-white hover:bg-slate-50 text-slate-800 border-2 border-slate-200 hover:border-indigo-400 transition cursor-pointer"
             >
-              <svg className="w-4 h-4" viewBox="0 0 24 24">
+              <svg className="w-5 h-5 shrink-0" viewBox="0 0 24 24">
                 <path
                   fill="#4285F4"
                   d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
@@ -354,28 +241,73 @@ export default function LoginPage() {
                   d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
                 />
               </svg>
-              <span>使用 Google 帳號登入（請用 Chrome / Safari 開啟）</span>
+              <span>使用 Google 帳號一鍵登入</span>
             </button>
 
-            {/* 展示沙盒（保留快速測試入口） */}
-            <div className="mt-4 pt-3.5 border-t border-slate-100">
-              <div className="grid grid-cols-2 gap-2">
+            <p className="text-[11px] text-slate-400 text-center mt-2">
+              建議使用 Chrome 或 Safari 瀏覽器開啟，避免 LINE 內建瀏覽器阻擋登入
+            </p>
+
+            <div className="relative my-5 flex items-center justify-center">
+              <div className="border-t border-slate-200 w-full" />
+              <span className="bg-white px-2.5 text-[11px] text-slate-400 shrink-0">
+                或使用 Email 登入
+              </span>
+              <div className="border-t border-slate-200 w-full" />
+            </div>
+
+            {/* 備用：Email 帳號登入／註冊 */}
+            <form onSubmit={handleEmailAuth} className="space-y-2.5">
+              <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 text-xs font-bold">
                 <button
                   type="button"
-                  onClick={() => handleDemoLogin('organizerA')}
-                  className="py-2 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-bold transition"
+                  onClick={() => setAuthMode('signin')}
+                  className={`py-1.5 rounded-lg transition ${
+                    authMode === 'signin' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500'
+                  }`}
                 >
-                  沙盒體驗帳號 A
+                  Email 登入
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleDemoLogin('organizerB')}
-                  className="py-2 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-bold transition"
+                  onClick={() => setAuthMode('signup')}
+                  className={`py-1.5 rounded-lg transition ${
+                    authMode === 'signup' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500'
+                  }`}
                 >
-                  沙盒體驗帳號 B
+                  免費註冊
                 </button>
               </div>
-            </div>
+
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="主辦方 Email 信箱"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-indigo-500 outline-none text-sm"
+              />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder={authMode === 'signup' ? '設定密碼（至少 6 碼）' : '請輸入密碼'}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-indigo-500 outline-none text-sm"
+              />
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs shadow-sm transition"
+              >
+                {loading
+                  ? '處理中...'
+                  : authMode === 'signup'
+                    ? '註冊 Email 帳號'
+                    : '使用 Email 登入'}
+              </button>
+            </form>
           </div>
         </div>
       </main>
