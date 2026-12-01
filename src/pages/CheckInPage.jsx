@@ -1,0 +1,487 @@
+import React, { useEffect, useState } from 'react'
+import { useParams, Link } from 'react-router-dom'
+import Swal from 'sweetalert2'
+import {
+  rpcGetSessionInfo,
+  rpcSubmitAttendance,
+  rpcSubmitDailyFeedback
+} from '../lib/dataService'
+import {
+  formatCountdown,
+  formatTaiwanDateTime,
+  PROFILE_CACHE_KEY,
+  normalizeCheckinFields
+} from '../lib/codes'
+
+export default function CheckInPage() {
+  const { shortCode } = useParams()
+  const [loading, setLoading] = useState(true)
+  const [sessionInfo, setSessionInfo] = useState(null)
+  const [secondsLeft, setSecondsLeft] = useState(0)
+
+  // 動態欄位填寫值：{ [field.id]: value }
+  const [formValues, setFormValues] = useState({})
+  const [action, setAction] = useState('簽到')
+  const [submitting, setSubmitting] = useState(false)
+  const [receipt, setReceipt] = useState(null)
+
+  // 載入本場次已完成的電子憑證
+  useEffect(() => {
+    try {
+      const savedReceipt = JSON.parse(
+        localStorage.getItem(`checkin_receipt_${shortCode}`) || 'null'
+      )
+      if (savedReceipt) {
+        setReceipt(savedReceipt)
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [shortCode])
+
+  // 驗證限時場次狀態並初始化自訂欄位預設快取值
+  useEffect(() => {
+    let active = true
+    setLoading(true)
+    rpcGetSessionInfo(shortCode)
+      .then((info) => {
+        if (!active) return
+        setSessionInfo(info)
+        if (info?.valid) {
+          if (info.actionType === 'checkout') setAction('簽退')
+          else setAction('簽到')
+
+          const fields = normalizeCheckinFields(info.checkinFields)
+          let cachedProfile = {}
+          try {
+            cachedProfile = JSON.parse(localStorage.getItem(PROFILE_CACHE_KEY) || '{}') || {}
+          } catch {
+            cachedProfile = {}
+          }
+
+          const initialValues = {}
+          fields.forEach((f) => {
+            const cachedVal =
+              cachedProfile[`label:${f.label}`] ||
+              (f.isPrimary ? cachedProfile.studentName : '') ||
+              (f.id === 'field_company' ? cachedProfile.companyName : '') ||
+              (f.id === 'field_title' ? cachedProfile.jobTitle : '') ||
+              ''
+
+            if (f.type === 'select') {
+              const opts = f.options || []
+              initialValues[f.id] = opts.includes(cachedVal)
+                ? cachedVal
+                : f.required && opts.length > 0
+                  ? opts[0]
+                  : ''
+            } else {
+              initialValues[f.id] = cachedVal
+            }
+          })
+          setFormValues(initialValues)
+        }
+      })
+      .catch((err) => {
+        if (!active) return
+        setSessionInfo({ valid: false, message: err.message || '無法連線驗證場次' })
+      })
+      .finally(() => {
+        if (active) setLoading(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [shortCode])
+
+  // 即時倒數計時
+  useEffect(() => {
+    if (!sessionInfo?.valid || !sessionInfo?.expiresAt) return
+    const tick = () => {
+      const diff = Math.floor((new Date(sessionInfo.expiresAt).getTime() - Date.now()) / 1000)
+      setSecondsLeft(Math.max(0, diff))
+      if (diff <= 0) {
+        setSessionInfo((prev) => ({
+          ...prev,
+          valid: false,
+          expired: true,
+          message: '本場次簽到已截止'
+        }))
+      }
+    }
+    tick()
+    const timer = setInterval(tick, 1000)
+    return () => clearInterval(timer)
+  }, [sessionInfo?.valid, sessionInfo?.expiresAt])
+
+  const promptDailyFeedback = async (primaryValue) => {
+    const { value: feedbackText, isConfirmed } = await Swal.fire({
+      title: '📝 今日課程回饋',
+      html: `<p class="text-xs text-slate-500 mb-2">感謝完成今日簽退！歡迎留下您對今日課程的心得或建議（若無可直接點擊送出）：</p>`,
+      input: 'textarea',
+      inputValue: '無',
+      inputPlaceholder: '請輸入今日學習心得或建議...',
+      confirmButtonText: '送出回饋',
+      confirmButtonColor: '#4f46e5',
+      allowOutsideClick: false
+    })
+
+    if (isConfirmed) {
+      try {
+        const fbRes = await rpcSubmitDailyFeedback({
+          shortCode,
+          studentName: primaryValue,
+          feedback: feedbackText || '無'
+        })
+        if (fbRes?.success) {
+          await Swal.fire({
+            icon: 'success',
+            title: '感謝您的寶貴回饋！',
+            text: '祝您今日歸途平安順心。',
+            timer: 2000,
+            showConfirmButton: false
+          })
+        } else {
+          await Swal.fire({
+            icon: 'warning',
+            title: '回饋未寫入',
+            text: fbRes?.message || '已超過回饋提交寬限時間'
+          })
+        }
+      } catch (err) {
+        await Swal.fire({ icon: 'error', title: '回饋送出失敗', text: err.message })
+      }
+    }
+  }
+
+  const fields = normalizeCheckinFields(sessionInfo?.checkinFields)
+
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    if (submitting) return
+
+    // 驗證必填欄位並組裝資料
+    let primaryValue = ''
+    let companyValue = ''
+    let titleValue = ''
+    const customData = {}
+    const receiptEntries = []
+
+    for (const f of fields) {
+      const val = String(formValues[f.id] ?? '').trim()
+      if ((f.isPrimary || f.required) && !val) {
+        Swal.fire({ icon: 'warning', title: `請填寫「${f.label}」` })
+        return
+      }
+      if (f.isPrimary) {
+        primaryValue = val
+      } else {
+        customData[f.id] = val
+        customData[f.label] = val
+        if (f.id === 'field_company' || f.label.includes('公司') || f.label.includes('單位')) {
+          companyValue = val
+        }
+        if (f.id === 'field_title' || f.label.includes('職稱')) {
+          titleValue = val
+        }
+      }
+      receiptEntries.push({ label: f.label, value: val || '-' })
+    }
+
+    setSubmitting(true)
+    try {
+      const res = await rpcSubmitAttendance({
+        shortCode,
+        studentName: primaryValue,
+        companyName: companyValue,
+        jobTitle: titleValue,
+        customData,
+        action
+      })
+
+      if (!res?.success) {
+        await Swal.fire({
+          icon: 'error',
+          title: '無法完成' + action,
+          text: res?.message || '請確認場次是否仍在有效時間內',
+          confirmButtonColor: '#4f46e5'
+        })
+        if (res?.message?.includes('過期') || res?.message?.includes('關閉')) {
+          const latest = await rpcGetSessionInfo(shortCode)
+          setSessionInfo(latest)
+        }
+        return
+      }
+
+      // 記憶學員填過的欄位方便下次簽退或請假免重打
+      try {
+        const prevCache = JSON.parse(localStorage.getItem(PROFILE_CACHE_KEY) || '{}') || {}
+        const nextCache = {
+          ...prevCache,
+          studentName: primaryValue,
+          companyName: companyValue || prevCache.companyName || '',
+          jobTitle: titleValue || prevCache.jobTitle || ''
+        }
+        fields.forEach((f) => {
+          const v = String(formValues[f.id] ?? '').trim()
+          if (v) nextCache[`label:${f.label}`] = v
+        })
+        localStorage.setItem(PROFILE_CACHE_KEY, JSON.stringify(nextCache))
+      } catch {
+        // ignore
+      }
+
+      const newReceipt = {
+        courseName: sessionInfo.courseName,
+        studentName: primaryValue,
+        entries: receiptEntries,
+        action,
+        auditHash: res.auditHash || '',
+        completedAt: new Date().toISOString()
+      }
+      localStorage.setItem(`checkin_receipt_${shortCode}`, JSON.stringify(newReceipt))
+      setReceipt(newReceipt)
+
+      if (action === '簽退') {
+        await promptDailyFeedback(primaryValue)
+      } else {
+        await Swal.fire({
+          icon: 'success',
+          title: res.message,
+          text: '系統已記錄您的出勤時間。',
+          timer: 1800,
+          showConfirmButton: false
+        })
+      }
+    } catch (err) {
+      Swal.fire({ icon: 'error', title: '系統連線異常', text: err.message })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-sky-50 via-indigo-50/70 to-violet-100/80 flex items-center justify-center p-4">
+      <div className="max-w-md w-full bg-white rounded-3xl shadow-xl shadow-indigo-100/80 border border-white overflow-hidden">
+        {/* 漸層頂部卡片頭 */}
+        <div className="p-6 sm:p-7 bg-gradient-to-r from-indigo-600 to-sky-600 text-white relative">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-white/20 text-xs font-bold">
+              <span className="material-symbols-rounded text-[16px]">how_to_reg</span>
+              課程限時出勤系統
+            </span>
+            {sessionInfo?.valid && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-400/95 text-slate-900 text-xs font-extrabold font-mono shadow-sm">
+                <span className="material-symbols-rounded text-[15px]">schedule</span>
+                剩餘 {formatCountdown(secondsLeft)}
+              </span>
+            )}
+          </div>
+          <h1 className="text-xl font-extrabold leading-snug">
+            {loading
+              ? '正在驗證限時場次...'
+              : sessionInfo?.courseName || '課程簽到／簽退'}
+          </h1>
+          <p className="text-xs text-indigo-100 mt-1">
+            免登入快速登記・以伺服器標準時間（Asia/Taipei）為準
+          </p>
+        </div>
+
+        {/* 內容主體 */}
+        <div className="p-6 sm:p-7">
+          {loading ? (
+            <div className="py-12 text-center text-slate-400 space-y-2">
+              <span className="material-symbols-rounded text-4xl animate-spin text-indigo-500">
+                progress_activity
+              </span>
+              <p className="text-sm font-semibold">正在確認連結有效性...</p>
+            </div>
+          ) : receipt ? (
+            /* 已完成簽到／簽退電子憑證畫面 */
+            <div className="text-center space-y-4 py-2">
+              <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+                <span className="material-symbols-rounded text-[38px]">check_circle</span>
+              </div>
+              <div>
+                <span className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 text-xs font-extrabold border border-emerald-200">
+                  電子出勤憑證（已完成{receipt.action}）
+                </span>
+                <h2 className="text-2xl font-black text-slate-800 mt-3">{receipt.studentName}</h2>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 text-left text-xs space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">課程名稱</span>
+                  <span className="font-bold text-slate-700 text-right max-w-[200px]">
+                    {receipt.courseName}
+                  </span>
+                </div>
+                {(receipt.entries || []).map((entry, i) => (
+                  <div key={i} className="flex justify-between">
+                    <span className="text-slate-400">{entry.label}</span>
+                    <span className="font-semibold text-slate-700 text-right max-w-[200px]">
+                      {entry.value}
+                    </span>
+                  </div>
+                ))}
+                <div className="flex justify-between pt-1 border-t border-slate-200/70">
+                  <span className="text-slate-400">登記動作</span>
+                  <span className="font-bold text-indigo-600">{receipt.action}成功</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">紀錄時間</span>
+                  <span className="font-mono font-semibold text-slate-700">
+                    {formatTaiwanDateTime(receipt.completedAt)}
+                  </span>
+                </div>
+                {receipt.auditHash && (
+                  <div className="pt-1.5 border-t border-slate-200/70">
+                    <span className="block text-[10px] text-slate-400">SHA-256 防竄改數位指紋憑證：</span>
+                    <span className="block font-mono text-[10px] text-slate-600 break-all mt-0.5">
+                      {receipt.auditHash}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setReceipt(null)}
+                className="text-xs font-semibold text-indigo-600 hover:text-indigo-800 underline pt-2"
+              >
+                需要切換簽退或協助同裝置其他學員填寫？點此返回表單
+              </button>
+            </div>
+          ) : !sessionInfo?.valid ? (
+            /* 過期或無效連結截止卡片 */
+            <div className="text-center py-6 space-y-4">
+              <div className="w-16 h-16 rounded-2xl bg-rose-50 text-rose-500 flex items-center justify-center mx-auto">
+                <span className="material-symbols-rounded text-[36px]">timer_off</span>
+              </div>
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-800">
+                  {sessionInfo?.message || '本場次簽到已截止'}
+                </h2>
+                <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+                  限時點名連結已超過開放時間或已由講師關閉。若有特殊原因需補登或請假，請洽詢現場課程助教。
+                </p>
+              </div>
+
+              {sessionInfo?.allowLeave && sessionInfo?.leaveCode && (
+                <div className="pt-2">
+                  <Link
+                    to={`/leave/${sessionInfo.leaveCode}`}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold transition"
+                  >
+                    <span className="material-symbols-rounded text-[17px]">event_busy</span>
+                    前往本課程線上請假單
+                  </Link>
+                </div>
+              )}
+            </div>
+          ) : (
+            /* 動態自訂欄位簽到／簽退填寫表單 */
+            <form onSubmit={handleSubmit} className="space-y-4">
+              {sessionInfo.actionType === 'both' ? (
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1.5">
+                    選擇登記項目
+                  </label>
+                  <div className="grid grid-cols-2 gap-2 p-1 rounded-2xl bg-slate-100">
+                    {['簽到', '簽退'].map((act) => (
+                      <button
+                        key={act}
+                        type="button"
+                        onClick={() => setAction(act)}
+                        className={`py-2.5 rounded-xl text-xs font-extrabold transition ${
+                          action === act
+                            ? 'bg-white text-indigo-700 shadow-sm'
+                            : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                      >
+                        我要{act}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : (
+                <div className="p-3 rounded-xl bg-indigo-50/80 border border-indigo-100 flex items-center justify-between text-xs">
+                  <span className="text-slate-600 font-medium">本場次鎖定動作：</span>
+                  <span className="font-extrabold text-indigo-700 text-sm">【{action}】</span>
+                </div>
+              )}
+
+              {/* 依主辦方設定動態渲染每個欄位 */}
+              {fields.map((field) => (
+                <div key={field.id}>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">
+                    {field.label}{' '}
+                    {field.isPrimary || field.required ? (
+                      <span className="text-rose-500">*</span>
+                    ) : (
+                      <span className="text-slate-400 font-normal">（選填）</span>
+                    )}
+                  </label>
+
+                  {field.type === 'select' ? (
+                    <select
+                      required={Boolean(field.required)}
+                      value={formValues[field.id] ?? ''}
+                      onChange={(e) =>
+                        setFormValues((prev) => ({ ...prev, [field.id]: e.target.value }))
+                      }
+                      className="w-full px-3.5 py-3 rounded-xl border border-slate-300 bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none text-sm"
+                    >
+                      {!field.required && <option value="">-- 請選擇（選填）--</option>}
+                      {(field.options || []).map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="relative">
+                      <span className="material-symbols-rounded text-slate-400 text-[19px] absolute left-3.5 top-1/2 -translate-y-1/2">
+                        {field.isPrimary ? 'person' : 'edit_note'}
+                      </span>
+                      <input
+                        type="text"
+                        required={Boolean(field.isPrimary || field.required)}
+                        value={formValues[field.id] ?? ''}
+                        onChange={(e) =>
+                          setFormValues((prev) => ({ ...prev, [field.id]: e.target.value }))
+                        }
+                        placeholder={field.placeholder || `請輸入${field.label}`}
+                        className="w-full pl-10 pr-3.5 py-3 rounded-xl border border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none text-sm"
+                      />
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 disabled:opacity-60 text-white font-extrabold text-sm shadow-md shadow-indigo-200 flex items-center justify-center gap-2 transition mt-2"
+              >
+                {submitting ? (
+                  <>
+                    <span className="material-symbols-rounded text-[19px] animate-spin">
+                      progress_activity
+                    </span>
+                    <span>送出處理中...</span>
+                  </>
+                ) : (
+                  <>
+                    <span className="material-symbols-rounded text-[19px]">send</span>
+                    <span>確認送出{action}</span>
+                  </>
+                )}
+              </button>
+            </form>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
