@@ -1,0 +1,11 @@
+node_modules
+dist
+dist-ssr
+local_preview
+點我直接開啟App(免伺服器).html
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store
+.vercel
