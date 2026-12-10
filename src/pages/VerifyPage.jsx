@@ -5,8 +5,36 @@ import {
   formatTaiwanDateTime,
   normalizeCheckinFields,
   computeSha256Hex,
-  buildAuditPayload
+  buildAuditPayload,
+  formatDistanceText
 } from '../lib/codes'
+
+function renderVerifyGpsBadge(gpsStatus, distanceMeters) {
+  if (!gpsStatus || gpsStatus === 'off') return null
+  const distText = formatDistanceText(distanceMeters)
+  if (gpsStatus === 'ok') {
+    return (
+      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-sky-100 text-sky-800">
+        📍 現場 {distText}
+      </span>
+    )
+  }
+  if (gpsStatus === 'out_of_range') {
+    return (
+      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800">
+        ⚠️ 超距 {distText}
+      </span>
+    )
+  }
+  if (gpsStatus === 'no_permission') {
+    return (
+      <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-200 text-slate-700">
+        ⚠️ 未授權定位
+      </span>
+    )
+  }
+  return null
+}
 
 function getVerifyCellValue(att, field) {
   if (field.isPrimary) return att.student_name || '-'
@@ -318,7 +346,7 @@ export default function VerifyPage() {
                               ))}
                               <td className="py-3 px-3 whitespace-nowrap">
                                 {a.checked_in_at ? (
-                                  <div className="flex items-center gap-1.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
                                     <span className="font-mono font-semibold text-slate-800">
                                       {formatTaiwanDateTime(a.checked_in_at)}
                                     </span>
@@ -331,6 +359,7 @@ export default function VerifyPage() {
                                     >
                                       {manualIn ? '人工補登' : '本人掃碼'}
                                     </span>
+                                    {renderVerifyGpsBadge(a.checkin_gps_status, a.checkin_distance_m)}
                                   </div>
                                 ) : (
                                   <span className="text-slate-300">-</span>
@@ -338,7 +367,7 @@ export default function VerifyPage() {
                               </td>
                               <td className="py-3 px-3 whitespace-nowrap">
                                 {a.checked_out_at ? (
-                                  <div className="flex items-center gap-1.5">
+                                  <div className="flex flex-wrap items-center gap-1.5">
                                     <span className="font-mono font-semibold text-slate-800">
                                       {formatTaiwanDateTime(a.checked_out_at)}
                                     </span>
@@ -351,6 +380,7 @@ export default function VerifyPage() {
                                     >
                                       {manualOut ? '人工補登' : '本人掃碼'}
                                     </span>
+                                    {renderVerifyGpsBadge(a.checkout_gps_status, a.checkout_distance_m)}
                                   </div>
                                 ) : (
                                   <span className="text-slate-300">-</span>
@@ -406,7 +436,9 @@ export default function VerifyPage() {
                                 >
                                   {log.record_source === 'manual'
                                     ? `人工補登（原因：${log.manual_reason}）`
-                                    : '學員本人限時掃碼'}
+                                    : log.manual_reason
+                                      ? `學員本人限時掃碼・${log.manual_reason}`
+                                      : '學員本人限時掃碼'}
                                 </span>
                               </div>
                               <div className="flex items-center gap-2">

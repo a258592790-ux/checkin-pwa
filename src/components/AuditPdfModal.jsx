@@ -1,6 +1,38 @@
 import React, { useState, useMemo } from 'react'
 import { QRCodeSVG } from 'qrcode.react'
-import { buildAppUrl, formatTaiwanDateTime, normalizeCheckinFields } from '../lib/codes'
+import {
+  buildAppUrl,
+  formatTaiwanDateTime,
+  normalizeCheckinFields,
+  formatDistanceText
+} from '../lib/codes'
+
+function renderPdfGpsTag(gpsStatus, distanceMeters) {
+  if (!gpsStatus || gpsStatus === 'off') return null
+  const distText = formatDistanceText(distanceMeters)
+  if (gpsStatus === 'ok') {
+    return (
+      <span className="ml-1 px-1 py-0.2 rounded text-[9px] font-sans font-bold bg-sky-50 text-sky-800 border border-sky-300">
+        📍 {distText}
+      </span>
+    )
+  }
+  if (gpsStatus === 'out_of_range') {
+    return (
+      <span className="ml-1 px-1 py-0.2 rounded text-[9px] font-sans font-bold bg-amber-100 text-amber-900 border border-amber-400">
+        ⚠️ 超距 {distText}
+      </span>
+    )
+  }
+  if (gpsStatus === 'no_permission') {
+    return (
+      <span className="ml-1 px-1 py-0.2 rounded text-[9px] font-sans font-bold bg-slate-100 text-slate-700 border border-slate-400">
+        ⚠️ 未授權定位
+      </span>
+    )
+  }
+  return null
+}
 
 function readAttCell(att, field) {
   if (field.isPrimary) return att.student_name || '-'
@@ -221,6 +253,7 @@ export default function AuditPdfModal({
                               >
                                 {isManualIn ? '人工補登' : '本人掃碼'}
                               </span>
+                              {renderPdfGpsTag(att.checkin_gps_status, att.checkin_distance_m)}
                             </div>
                           ) : (
                             '-'
@@ -239,6 +272,7 @@ export default function AuditPdfModal({
                               >
                                 {isManualOut ? '人工補登' : '本人掃碼'}
                               </span>
+                              {renderPdfGpsTag(att.checkout_gps_status, att.checkout_distance_m)}
                             </div>
                           ) : (
                             '-'

@@ -3,7 +3,8 @@ import {
   formatTaiwanDateTime,
   getTaiwanDateString,
   normalizeCheckinFields,
-  normalizeLeaveFields
+  normalizeLeaveFields,
+  formatGpsSummary
 } from './codes'
 
 function extractAttendanceFieldValue(att, field) {
@@ -90,12 +91,14 @@ export function exportCourseToExcel(
               ? '人工補登'
               : '本人掃碼'
             : '-'
+          row['簽到GPS檢核'] = formatGpsSummary(item.checkin_gps_status, item.checkin_distance_m) || '-'
           row['簽退時間'] = formatTaiwanDateTime(item.checked_out_at)
           row['簽退方式'] = item.checked_out_at
             ? item.checkout_source === 'manual'
               ? '人工補登'
               : '本人掃碼'
             : '-'
+          row['簽退GPS檢核'] = formatGpsSummary(item.checkout_gps_status, item.checkout_distance_m) || '-'
           row['人工補登原因'] = item.manual_reason || '-'
           row['防偽指紋碼(前12碼)'] = (item.checkout_hash || item.checkin_hash || '').slice(0, 12) || '-'
           return row
@@ -163,8 +166,10 @@ export function exportCourseToExcel(
     ...checkinFields.map((f) => ({ wch: f.isPrimary ? 16 : 20 })),
     { wch: 22 },
     { wch: 12 },
+    { wch: 18 },
     { wch: 22 },
     { wch: 12 },
+    { wch: 18 },
     { wch: 24 },
     { wch: 18 }
   ]

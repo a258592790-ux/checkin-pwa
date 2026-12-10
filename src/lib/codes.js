@@ -258,3 +258,46 @@ export function buildAuditPayload({
     String(epochSec)
   ].join('|')
 }
+
+// 計算兩組經緯度之間的球面距離（公尺，Haversine 公式，免接外部付費地圖 API）
+export function calculateHaversineMeters(lat1, lng1, lat2, lng2) {
+  if (
+    lat1 === null ||
+    lat1 === undefined ||
+    lng1 === null ||
+    lng1 === undefined ||
+    lat2 === null ||
+    lat2 === undefined ||
+    lng2 === null ||
+    lng2 === undefined
+  ) {
+    return null
+  }
+  const toRad = (deg) => (Number(deg) * Math.PI) / 180
+  const R = 6371000
+  const dLat = toRad(Number(lat2) - Number(lat1))
+  const dLng = toRad(Number(lng2) - Number(lng1))
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2
+  const c = 2 * Math.asin(Math.min(1, Math.sqrt(a)))
+  return Math.round(R * c)
+}
+
+// 格式化距離顯示（例如 45m 或 2.4km）
+export function formatDistanceText(meters) {
+  if (meters === null || meters === undefined || Number.isNaN(Number(meters))) return ''
+  const m = Number(meters)
+  if (m >= 1000) return `${(m / 1000).toFixed(1)}km`
+  return `${m}m`
+}
+
+// 產生 GPS 狀態文字摘要（供 Excel、核銷 PDF 與名單表格使用）
+export function formatGpsSummary(gpsStatus, distanceMeters) {
+  if (!gpsStatus || gpsStatus === 'off') return ''
+  const distStr = formatDistanceText(distanceMeters)
+  if (gpsStatus === 'ok') return `現場定位(${distStr})`
+  if (gpsStatus === 'out_of_range') return `超距警示(${distStr})`
+  if (gpsStatus === 'no_permission') return '未授權定位'
+  return ''
+}

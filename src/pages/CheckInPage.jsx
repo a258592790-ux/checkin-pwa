@@ -10,8 +10,34 @@ import {
   formatCountdown,
   formatTaiwanDateTime,
   PROFILE_CACHE_KEY,
-  normalizeCheckinFields
+  normalizeCheckinFields,
+  formatDistanceText
 } from '../lib/codes'
+
+function requestCheckInGpsPosition() {
+  return new Promise((resolve) => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      resolve({ lat: null, lng: null })
+      return
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        resolve({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6))
+        })
+      },
+      () => {
+        resolve({ lat: null, lng: null })
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 8000,
+        maximumAge: 15000
+      }
+    )
+  })
+}
 
 export default function CheckInPage() {
   const { shortCode } = useParams()
@@ -23,6 +49,7 @@ export default function CheckInPage() {
   const [formValues, setFormValues] = useState({})
   const [action, setAction] = useState('簽到')
   const [submitting, setSubmitting] = useState(false)
+  const [locatingGps, setLocatingGps] = useState(false)
   const [receipt, setReceipt] = useState(null)
 
   // 載入本場次已完成的電子憑證
@@ -190,13 +217,26 @@ export default function CheckInPage() {
 
     setSubmitting(true)
     try {
+      let lat = null
+      let lng = null
+      const gpsMode = sessionInfo?.gpsMode || 'off'
+      if (gpsMode !== 'off') {
+        setLocatingGps(true)
+        const coords = await requestCheckInGpsPosition()
+        lat = coords.lat
+        lng = coords.lng
+        setLocatingGps(false)
+      }
+
       const res = await rpcSubmitAttendance({
         shortCode,
         studentName: primaryValue,
         companyName: companyValue,
         jobTitle: titleValue,
         customData,
-        action
+        action,
+        lat,
+        lng
       })
 
       if (!res?.success) {
@@ -237,6 +277,8 @@ export default function CheckInPage() {
         entries: receiptEntries,
         action,
         auditHash: res.auditHash || '',
+        gpsStatus: res.gpsStatus || 'off',
+        distanceMeters: res.distanceMeters ?? null,
         completedAt: new Date().toISOString()
       }
       localStorage.setItem(`checkin_receipt_${shortCode}`, JSON.stringify(newReceipt))
@@ -256,6 +298,7 @@ export default function CheckInPage() {
     } catch (err) {
       Swal.fire({ icon: 'error', title: '系統連線異常', text: err.message })
     } finally {
+      setLocatingGps(false)
       setSubmitting(false)
     }
   }
@@ -334,6 +377,26 @@ export default function CheckInPage() {
                     {formatTaiwanDateTime(receipt.completedAt)}
                   </span>
                 </div>
+                {receipt.gpsStatus && receipt.gpsStatus !== 'off' && (
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-400">GPS 距離檢核</span>
+                    <span
+                      className={`font-bold ${
+                        receipt.gpsStatus === 'ok'
+                          ? 'text-emerald-600'
+                          : receipt.gpsStatus === 'out_of_range'
+                            ? 'text-amber-600'
+                            : 'text-slate-500'
+                      }`}
+                    >
+                      {receipt.gpsStatus === 'ok'
+                        ? `📍 現場驗證通過（距離約 ${formatDistanceText(receipt.distanceMeters)}）`
+                        : receipt.gpsStatus === 'out_of_range'
+                          ? `⚠️ 超出設定範圍（距離約 ${formatDistanceText(receipt.distanceMeters)}・已記錄）`
+                          : '⚠️ 未授權位置資訊（已記錄）'}
+                    </span>
+                  </div>
+                )}
                 {receipt.auditHash && (
                   <div className="pt-1.5 border-t border-slate-200/70">
                     <span className="block text-[10px] text-slate-400">SHA-256 防竄改數位指紋憑證：</span>
@@ -411,6 +474,35 @@ export default function CheckInPage() {
                 </div>
               )}
 
+              {sessionInfo.gpsMode && sessionInfo.gpsMode !== 'off' && (
+                <div
+                  className={`p-3 rounded-xl border text-xs flex items-start gap-2 leading-relaxed ${
+                    sessionInfo.gpsMode === 'enforce'
+                      ? 'bg-rose-50/90 border-rose-200 text-rose-800'
+                      : 'bg-sky-50/90 border-sky-200 text-sky-800'
+                  }`}
+                >
+                  <span className="material-symbols-rounded text-[18px] shrink-0 mt-0.5">
+                    my_location
+                  </span>
+                  <div>
+                    {sessionInfo.gpsMode === 'enforce' ? (
+                      <>
+                        <strong>現場 GPS 距離驗證中：</strong>本場次限定教室現場（半徑{' '}
+                        {sessionInfo.gpsRadiusMeters || 200} 公尺內）簽到，按下送出時請點選
+                        <strong>「允許」</strong>位置權限。
+                      </>
+                    ) : (
+                      <>
+                        <strong>GPS 出勤距離核實中：</strong>本場次已啟用位置距離紀錄（標準範圍{' '}
+                        {sessionInfo.gpsRadiusMeters || 200} 公尺），按下送出時請點選
+                        <strong>「允許」</strong>位置權限。
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* 依主辦方設定動態渲染每個欄位 */}
               {fields.map((field) => (
                 <div key={field.id}>
@@ -469,7 +561,7 @@ export default function CheckInPage() {
                     <span className="material-symbols-rounded text-[19px] animate-spin">
                       progress_activity
                     </span>
-                    <span>送出處理中...</span>
+                    <span>{locatingGps ? '正在定位教室距離...' : '送出處理中...'}</span>
                   </>
                 ) : (
                   <>

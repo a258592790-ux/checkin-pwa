@@ -22,6 +22,7 @@ import {
   buildAppUrl,
   formatCountdown,
   formatTaiwanDateTime,
+  formatDistanceText,
   DEFAULT_CHECKIN_FIELDS,
   DEFAULT_LEAVE_FIELDS,
   normalizeCheckinFields,
@@ -111,10 +112,14 @@ export default function DashboardPage() {
   const [editModalTab, setEditModalTab] = useState('checkin')
   const [savingConfig, setSavingConfig] = useState(false)
 
-  // 開啟限時點名設定視窗
+  // 開啟限時點名設定視窗（含選配 GPS 雙模式控制）
   const [setupCourse, setSetupCourse] = useState(null)
   const [selectedAction, setSelectedAction] = useState('checkin')
   const [selectedDuration, setSelectedDuration] = useState(20)
+  const [gpsMode, setGpsMode] = useState('off') // 'off' | 'warn' | 'enforce'
+  const [gpsCoordsInput, setGpsCoordsInput] = useState('')
+  const [gpsRadius, setGpsRadius] = useState(200)
+  const [locatingClassroom, setLocatingClassroom] = useState(false)
 
   // 投影幕進行中場次視窗
   const [activeModal, setActiveModal] = useState(null)
@@ -343,16 +348,81 @@ export default function DashboardPage() {
     }
   }
 
+  const handleGrabCurrentClassroomGps = () => {
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      Swal.fire({ icon: 'warning', title: '此瀏覽器不支援自動定位，請直接貼上 Google 地圖經緯度座標' })
+      return
+    }
+    setLocatingClassroom(true)
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = pos.coords.latitude.toFixed(6)
+        const lng = pos.coords.longitude.toFixed(6)
+        setGpsCoordsInput(`${lat}, ${lng}`)
+        setLocatingClassroom(false)
+        Swal.fire({
+          toast: true,
+          position: 'top-end',
+          icon: 'success',
+          title: `已抓取目前教室座標 (${lat}, ${lng})`,
+          showConfirmButton: false,
+          timer: 2000
+        })
+      },
+      (err) => {
+        setLocatingClassroom(false)
+        Swal.fire({
+          icon: 'warning',
+          title: '無法自動取得目前定位',
+          text:
+            err.code === 1
+              ? '請於瀏覽器網址列左側允許「位置資訊」權限，或直接由 Google 地圖右鍵複製教室經緯度貼上！'
+              : '室內訊號較弱，建議直接從 Google 地圖右鍵點選教室位置複製經緯度貼上。'
+        })
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
+    )
+  }
+
   const handleStartSession = async () => {
     if (!setupCourse) return
+    let parsedLat = null
+    let parsedLng = null
+
+    if (gpsMode !== 'off') {
+      const parts = gpsCoordsInput
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      if (parts.length < 2 || Number.isNaN(Number(parts[0])) || Number.isNaN(Number(parts[1]))) {
+        Swal.fire({
+          icon: 'warning',
+          title: '請設定教室中心 GPS 座標',
+          text: '開啟 GPS 驗證時，請點擊「抓取目前所在位置」或貼上 Google 地圖經緯度（例如：25.03396, 121.56447）'
+        })
+        return
+      }
+      parsedLat = Number(parts[0])
+      parsedLng = Number(parts[1])
+      if (parsedLat < -90 || parsedLat > 90 || parsedLng < -180 || parsedLng > 180) {
+        Swal.fire({ icon: 'warning', title: '經緯度數字超出合理範圍，請確認格式為「緯度, 經度」' })
+        return
+      }
+    }
+
     try {
       const session = await createAttendanceSession(user, {
         courseId: setupCourse.id,
         actionType: selectedAction,
-        durationMinutes: selectedDuration
+        durationMinutes: selectedDuration,
+        gpsMode,
+        gpsLat: parsedLat,
+        gpsLng: parsedLng,
+        gpsRadiusMeters: gpsRadius
       })
       setActiveModal({ course: setupCourse, session })
       setSetupCourse(null)
+      loadDashboard(user)
     } catch (err) {
       Swal.fire({ icon: 'error', title: '建立限時場次失敗', text: err.message })
     }
@@ -804,6 +874,13 @@ export default function DashboardPage() {
                             setSetupCourse(course)
                             setSelectedAction('checkin')
                             setSelectedDuration(20)
+                            setGpsMode(course.gps_mode || 'off')
+                            setGpsRadius(Number(course.gps_radius_meters) || 200)
+                            if (course.gps_lat && course.gps_lng) {
+                              setGpsCoordsInput(`${course.gps_lat}, ${course.gps_lng}`)
+                            } else {
+                              setGpsCoordsInput('')
+                            }
                           }}
                           className="col-span-8 py-2.5 px-3 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-700 hover:to-sky-700 text-white font-bold text-xs shadow-sm flex items-center justify-center gap-1.5 transition"
                         >
@@ -972,11 +1049,11 @@ export default function DashboardPage() {
       )}
 
       {/* ======================================================== */}
-      {/* 彈窗 1：選擇限時簽到動作與有效時間 */}
+      {/* 彈窗 1：選擇限時簽到動作、有效時間與選配 GPS 開關 */}
       {/* ======================================================== */}
       {setupCourse && (
-        <div className="fixed inset-0 z-40 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl space-y-5">
+        <div className="fixed inset-0 z-40 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl space-y-5 my-auto">
             <div className="flex items-start justify-between">
               <div>
                 <span className="text-xs font-bold text-indigo-600">建立動態限時短網址</span>
@@ -1005,7 +1082,7 @@ export default function DashboardPage() {
                     key={opt.key}
                     type="button"
                     onClick={() => setSelectedAction(opt.key)}
-                    className={`py-3 px-2 rounded-2xl border text-xs font-bold flex flex-col items-center gap-1 transition ${
+                    className={`py-2.5 px-2 rounded-2xl border text-xs font-bold flex flex-col items-center gap-1 transition ${
                       selectedAction === opt.key
                         ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
                         : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -1022,18 +1099,19 @@ export default function DashboardPage() {
               <label className="block text-xs font-bold text-slate-700 mb-2">
                 2. 選擇有效倒數時間（時間到伺服器自動鎖定）
               </label>
-              <div className="grid grid-cols-4 gap-2">
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
                 {[
                   { mins: 10, text: '10 分鐘' },
                   { mins: 20, text: '20 分鐘' },
                   { mins: 30, text: '30 分鐘' },
-                  { mins: 1, text: '1 分鐘(測試)' }
+                  { mins: 60, text: '60 分鐘' },
+                  { mins: 1, text: '1 分(測試)' }
                 ].map((d) => (
                   <button
                     key={d.mins}
                     type="button"
                     onClick={() => setSelectedDuration(d.mins)}
-                    className={`py-2.5 px-2 rounded-xl border text-xs font-bold transition ${
+                    className={`py-2 px-2 rounded-xl border text-xs font-bold transition ${
                       selectedDuration === d.mins
                         ? 'bg-sky-600 text-white border-sky-600'
                         : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -1045,7 +1123,100 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            <div className="pt-2 flex gap-2.5">
+            {/* 3. GPS 教室現場定位防代簽開關 */}
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/90 space-y-3">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-extrabold text-slate-800 flex items-center gap-1">
+                  <span className="material-symbols-rounded text-[18px] text-indigo-600">
+                    location_on
+                  </span>
+                  3. GPS 現場定位防代簽（選配開關）
+                </label>
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { key: 'off', title: '關閉 GPS', sub: '線上課／不限位置' },
+                  { key: 'warn', title: '軟性記錄警示', sub: '推薦！防飄移卡關' },
+                  { key: 'enforce', title: '硬性距離阻擋', sub: '超距禁止簽到' }
+                ].map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => setGpsMode(m.key)}
+                    className={`p-2 rounded-xl border text-left transition ${
+                      gpsMode === m.key
+                        ? 'bg-white border-indigo-600 ring-2 ring-indigo-100'
+                        : 'bg-white/60 border-slate-200 hover:bg-white'
+                    }`}
+                  >
+                    <div
+                      className={`text-xs font-extrabold ${
+                        gpsMode === m.key ? 'text-indigo-700' : 'text-slate-700'
+                      }`}
+                    >
+                      {m.title}
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">{m.sub}</div>
+                  </button>
+                ))}
+              </div>
+
+              {gpsMode !== 'off' && (
+                <div className="pt-2 border-t border-slate-200/80 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-700">教室中心座標（緯度, 經度）：</span>
+                    <button
+                      type="button"
+                      disabled={locatingClassroom}
+                      onClick={handleGrabCurrentClassroomGps}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold flex items-center gap-1 transition"
+                    >
+                      <span className="material-symbols-rounded text-[15px]">my_location</span>
+                      {locatingClassroom ? '定位中...' : '抓取我目前位置'}
+                    </button>
+                  </div>
+
+                  <input
+                    type="text"
+                    value={gpsCoordsInput}
+                    onChange={(e) => setGpsCoordsInput(e.target.value)}
+                    placeholder="例：25.033964, 121.564468（可從 Google 地圖右鍵複製貼上）"
+                    className="w-full px-3 py-2 rounded-xl bg-white border border-slate-300 font-mono text-xs"
+                  />
+
+                  <div>
+                    <span className="block font-bold text-slate-700 mb-1.5">
+                      允許教室半徑範圍（室內高樓建議 200m～500m）：
+                    </span>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {[100, 200, 500, 1000].map((r) => (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => setGpsRadius(r)}
+                          className={`py-1.5 rounded-lg border font-bold text-xs transition ${
+                            gpsRadius === r
+                              ? 'bg-emerald-600 text-white border-emerald-600'
+                              : 'bg-white text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {r >= 1000 ? '1 公里' : `${r} 公尺`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <p className="text-[11px] text-slate-500 leading-relaxed">
+                    {gpsMode === 'warn'
+                      ? '💡 軟性模式：若室內訊號飄移或未開定位仍允許學員送出，但會在防偽核銷 PDF 與查核頁明確印出每位學員離教室幾公尺及超距警示！'
+                      : '🔒 硬性模式：學員必須開啟手機定位且位於半徑內才可送出；地下室無訊號者需由助教點「人工補登」。'}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            <div className="pt-1 flex gap-2.5">
               <button
                 type="button"
                 onClick={() => setSetupCourse(null)}
@@ -1325,10 +1496,40 @@ export default function DashboardPage() {
                                 </td>
                               ))}
                               <td className="py-2.5 px-3 text-emerald-700 font-mono whitespace-nowrap">
-                                {formatTaiwanDateTime(a.checked_in_at)}
+                                <div>{formatTaiwanDateTime(a.checked_in_at)}</div>
+                                {a.checkin_gps_status && a.checkin_gps_status !== 'off' && (
+                                  <span
+                                    className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-sans font-bold ${
+                                      a.checkin_gps_status === 'ok'
+                                        ? 'bg-emerald-50 text-emerald-700'
+                                        : 'bg-amber-100 text-amber-800'
+                                    }`}
+                                  >
+                                    {a.checkin_gps_status === 'ok'
+                                      ? `📍 ${formatDistanceText(a.checkin_distance_m)}`
+                                      : a.checkin_gps_status === 'out_of_range'
+                                        ? `⚠️ 超距 ${formatDistanceText(a.checkin_distance_m)}`
+                                        : '⚠️ 未授權定位'}
+                                  </span>
+                                )}
                               </td>
                               <td className="py-2.5 px-3 text-indigo-700 font-mono whitespace-nowrap">
-                                {formatTaiwanDateTime(a.checked_out_at)}
+                                <div>{formatTaiwanDateTime(a.checked_out_at)}</div>
+                                {a.checkout_gps_status && a.checkout_gps_status !== 'off' && (
+                                  <span
+                                    className={`inline-block mt-0.5 px-1.5 py-0.2 rounded text-[10px] font-sans font-bold ${
+                                      a.checkout_gps_status === 'ok'
+                                        ? 'bg-emerald-50 text-emerald-700'
+                                        : 'bg-amber-100 text-amber-800'
+                                    }`}
+                                  >
+                                    {a.checkout_gps_status === 'ok'
+                                      ? `📍 ${formatDistanceText(a.checkout_distance_m)}`
+                                      : a.checkout_gps_status === 'out_of_range'
+                                        ? `⚠️ 超距 ${formatDistanceText(a.checkout_distance_m)}`
+                                        : '⚠️ 未授權定位'}
+                                  </span>
+                                )}
                               </td>
                             </tr>
                           ))

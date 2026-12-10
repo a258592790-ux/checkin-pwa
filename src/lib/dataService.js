@@ -7,7 +7,8 @@ import {
   normalizeCheckinFields,
   normalizeLeaveFields,
   computeSha256Hex,
-  buildAuditPayload
+  buildAuditPayload,
+  calculateHaversineMeters
 } from './codes'
 
 const DEMO_DB_KEY = 'checkin_pwa_demo_db_v1'
@@ -454,12 +455,36 @@ export async function deleteCourse(user, courseId) {
   return true
 }
 
-export async function createAttendanceSession(user, { courseId, actionType, durationMinutes }) {
+export async function createAttendanceSession(
+  user,
+  {
+    courseId,
+    actionType,
+    durationMinutes,
+    gpsMode = 'off',
+    gpsLat = null,
+    gpsLng = null,
+    gpsRadiusMeters = 200
+  }
+) {
   const shortCode = generateShortCode(6)
   const expiresAt = new Date(Date.now() + Number(durationMinutes) * 60 * 1000).toISOString()
+  const safeGpsMode = gpsMode && gpsMode !== 'off' && gpsLat !== null && gpsLng !== null ? gpsMode : 'off'
+  const safeLat = safeGpsMode !== 'off' ? Number(gpsLat) : null
+  const safeLng = safeGpsMode !== 'off' ? Number(gpsLng) : null
+  const safeRadius = Number(gpsRadiusMeters) || 200
 
   if (isUsingDemoForOrganizer(user)) {
     const db = loadDemoDb()
+    const targetCourse = db.courses.find((c) => c.id === courseId && c.owner_id === user.id)
+    if (targetCourse) {
+      targetCourse.gps_mode = safeGpsMode
+      if (safeLat !== null && safeLng !== null) {
+        targetCourse.gps_lat = safeLat
+        targetCourse.gps_lng = safeLng
+      }
+      targetCourse.gps_radius_meters = safeRadius
+    }
     const session = {
       id: createUuid(),
       course_id: courseId,
@@ -468,12 +493,27 @@ export async function createAttendanceSession(user, { courseId, actionType, dura
       action_type: actionType,
       expires_at: expiresAt,
       is_active: true,
+      gps_mode: safeGpsMode,
+      gps_lat: safeLat,
+      gps_lng: safeLng,
+      gps_radius_meters: safeRadius,
       created_at: new Date().toISOString()
     }
     db.attendance_sessions.unshift(session)
     saveDemoDb(db)
     return session
   }
+
+  // 同步記憶教室預設座標回課程主表，方便下次開課直接沿用
+  const coursePatch = {
+    gps_mode: safeGpsMode,
+    gps_radius_meters: safeRadius
+  }
+  if (safeLat !== null && safeLng !== null) {
+    coursePatch.gps_lat = safeLat
+    coursePatch.gps_lng = safeLng
+  }
+  await supabase.from('courses').update(coursePatch).eq('id', courseId)
 
   const { data, error } = await supabase
     .from('attendance_sessions')
@@ -483,7 +523,11 @@ export async function createAttendanceSession(user, { courseId, actionType, dura
       short_code: shortCode,
       action_type: actionType,
       expires_at: expiresAt,
-      is_active: true
+      is_active: true,
+      gps_mode: safeGpsMode,
+      gps_lat: safeLat,
+      gps_lng: safeLng,
+      gps_radius_meters: safeRadius
     })
     .select()
     .single()
@@ -823,7 +867,9 @@ export async function rpcGetSessionInfo(shortCode) {
       expiresAt: s.expires_at,
       leaveCode: c.leave_code,
       allowLeave: c.allow_leave,
-      checkinFields: normalizeCheckinFields(c.checkin_fields)
+      checkinFields: normalizeCheckinFields(c.checkin_fields),
+      gpsMode: s.gps_mode || 'off',
+      gpsRadiusMeters: Number(s.gps_radius_meters) || 200
     }
   }
 
@@ -841,7 +887,9 @@ export async function rpcSubmitAttendance({
   companyName = '',
   jobTitle = '',
   customData = {},
-  action
+  action,
+  lat = null,
+  lng = null
 }) {
   const demoSession = findDemoSession(shortCode)
   if (!isSupabaseConfigured || !supabase || demoSession) {
@@ -855,6 +903,40 @@ export async function rpcSubmitAttendance({
     }
     if (action === '簽退' && s.action_type === 'checkin') {
       return { success: false, message: '本場次僅開放【簽到】！' }
+    }
+
+    let dist = null
+    let gpsStatus = 'off'
+    let gpsNote = ''
+    const sMode = s.gps_mode || 'off'
+    const sRadius = Number(s.gps_radius_meters) || 200
+
+    if (sMode !== 'off' && s.gps_lat !== null && s.gps_lng !== null) {
+      if (lat === null || lng === null) {
+        if (sMode === 'enforce') {
+          return {
+            success: false,
+            message:
+              '本場次強制要求現場 GPS 定位！請在瀏覽器允許「位置資訊」權限後重試，或洽現場助教協助人工補登。'
+          }
+        }
+        gpsStatus = 'no_permission'
+        gpsNote = 'GPS未授權定位'
+      } else {
+        dist = calculateHaversineMeters(s.gps_lat, s.gps_lng, lat, lng)
+        if (dist <= sRadius) {
+          gpsStatus = 'ok'
+          gpsNote = `GPS現場(${dist}m)`
+        } else if (sMode === 'enforce') {
+          return {
+            success: false,
+            message: `您目前位置距離教室約 ${dist} 公尺，超出允許範圍（${sRadius} 公尺），無法遠端簽到！若您確實在教室內但受室內訊號遮蔽影響，請洽現場助教人工補登。`
+          }
+        } else {
+          gpsStatus = 'out_of_range'
+          gpsNote = `GPS超距警示(${dist}m>${sRadius}m)`
+        }
+      }
     }
 
     const today = getTaiwanDateString()
@@ -878,7 +960,7 @@ export async function rpcSubmitAttendance({
         studentName: cleanName,
         action: '簽到',
         recordSource: 'qr_scan',
-        manualReason: '',
+        manualReason: gpsNote,
         operatorName: '學員本人掃碼',
         recordedAtIso: nowIso
       })
@@ -887,6 +969,8 @@ export async function rpcSubmitAttendance({
         existing.checked_in_at = nowIso
         existing.checkin_source = 'qr_scan'
         existing.checkin_hash = hash
+        existing.checkin_distance_m = dist
+        existing.checkin_gps_status = gpsStatus
         existing.session_id = s.id
         if (cleanCompany) existing.company_name = cleanCompany
         if (cleanTitle) existing.job_title = cleanTitle
@@ -905,6 +989,10 @@ export async function rpcSubmitAttendance({
           checked_out_at: null,
           checkin_source: 'qr_scan',
           checkout_source: 'qr_scan',
+          checkin_distance_m: dist,
+          checkin_gps_status: gpsStatus,
+          checkout_distance_m: null,
+          checkout_gps_status: 'off',
           manual_reason: '',
           manual_by: '',
           checkin_hash: hash,
@@ -913,7 +1001,13 @@ export async function rpcSubmitAttendance({
         })
       }
       saveDemoDb(db, { type: 'attendance_submitted', courseId: s.course_id })
-      return { success: true, message: `${cleanName} 簽到成功！`, auditHash: hash }
+      return {
+        success: true,
+        message: `${cleanName} 簽到成功！`,
+        auditHash: hash,
+        distanceMeters: dist,
+        gpsStatus
+      }
     }
 
     if (action === '簽退') {
@@ -926,7 +1020,7 @@ export async function rpcSubmitAttendance({
         studentName: cleanName,
         action: '簽退',
         recordSource: 'qr_scan',
-        manualReason: '',
+        manualReason: gpsNote,
         operatorName: '學員本人掃碼',
         recordedAtIso: nowIso
       })
@@ -935,6 +1029,8 @@ export async function rpcSubmitAttendance({
         existing.checked_out_at = nowIso
         existing.checkout_source = 'qr_scan'
         existing.checkout_hash = hash
+        existing.checkout_distance_m = dist
+        existing.checkout_gps_status = gpsStatus
         existing.session_id = s.id
         if (cleanCompany) existing.company_name = cleanCompany
         if (cleanTitle) existing.job_title = cleanTitle
@@ -953,6 +1049,10 @@ export async function rpcSubmitAttendance({
           checked_out_at: nowIso,
           checkin_source: 'qr_scan',
           checkout_source: 'qr_scan',
+          checkin_distance_m: null,
+          checkin_gps_status: 'off',
+          checkout_distance_m: dist,
+          checkout_gps_status: gpsStatus,
           manual_reason: '',
           manual_by: '',
           checkin_hash: '',
@@ -961,19 +1061,27 @@ export async function rpcSubmitAttendance({
         })
       }
       saveDemoDb(db, { type: 'attendance_submitted', courseId: s.course_id })
-      return { success: true, message: `${cleanName} 簽退成功！`, auditHash: hash }
+      return {
+        success: true,
+        message: `${cleanName} 簽退成功！`,
+        auditHash: hash,
+        distanceMeters: dist,
+        gpsStatus
+      }
     }
 
     return { success: false, message: '不支援的操作類型' }
   }
 
-  const { data, error } = await supabase.rpc('submit_attendance', {
+  const { data, error } = await supabase.rpc('submit_attendance_gps', {
     p_short_code: shortCode,
     p_student_name: studentName,
     p_company_name: companyName || '',
     p_job_title: jobTitle || '',
     p_action: action,
-    p_custom_data: customData || {}
+    p_custom_data: customData || {},
+    p_lat: lat !== null && lat !== undefined ? Number(lat) : null,
+    p_lng: lng !== null && lng !== undefined ? Number(lng) : null
   })
   if (error) throw error
   return data
