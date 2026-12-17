@@ -5,6 +5,7 @@ import {
   isLineInAppBrowser,
   APP_VERSION,
   APP_STAGE,
+  APP_OWNER_NAME,
   APP_RELEASE_NOTES
 } from '../lib/codes'
 import { supabase, isSupabaseConfigured } from '../lib/supabase'
@@ -60,6 +61,7 @@ export default function LoginPage() {
   const [inLineBrowser, setInLineBrowser] = useState(false)
   const [loading, setLoading] = useState(false)
   const [showChangelog, setShowChangelog] = useState(false)
+  const [showLegalModal, setShowLegalModal] = useState(false)
 
   const [authMode, setAuthMode] = useState('signin')
   const [email, setEmail] = useState('')
@@ -454,18 +456,34 @@ export default function LoginPage() {
         </section>
       </main>
 
-      <footer className="max-w-5xl w-full mx-auto text-center text-xs text-slate-500 py-3 flex flex-wrap items-center justify-center gap-2">
-        <span>
-          © {new Date().getFullYear()} 課程限時簽到／簽退系統（{APP_STAGE} {APP_VERSION}）
-        </span>
-        <span className="text-slate-300">｜</span>
-        <button
-          type="button"
-          onClick={() => setShowChangelog(true)}
-          className="text-indigo-600 hover:text-indigo-800 font-semibold underline"
-        >
-          版本更新紀錄
-        </button>
+      <footer className="max-w-5xl w-full mx-auto text-center text-xs text-slate-500 py-4 mt-2 border-t border-slate-200/70 space-y-1.5">
+        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1">
+          <span>
+            © {new Date().getFullYear()}{' '}
+            {APP_OWNER_NAME ? `${APP_OWNER_NAME}｜` : ''}
+            課程限時簽到／簽退系統（{APP_STAGE} {APP_VERSION}）
+          </span>
+          <span className="text-slate-300 hidden sm:inline">｜</span>
+          <button
+            type="button"
+            onClick={() => setShowChangelog(true)}
+            className="text-indigo-600 hover:text-indigo-800 font-semibold underline cursor-pointer"
+          >
+            版本更新紀錄
+          </button>
+          <span className="text-slate-300">｜</span>
+          <button
+            type="button"
+            onClick={() => setShowLegalModal(true)}
+            className="text-slate-600 hover:text-indigo-700 font-semibold underline cursor-pointer"
+          >
+            版權、隱私與免責聲明
+          </button>
+        </div>
+        <p className="text-[11px] text-slate-400">
+          {APP_OWNER_NAME ? `由 ${APP_OWNER_NAME} 企劃建置（AI 輔助開發）` : '由本系統建置方企劃（AI 輔助開發）'}
+          ・版本紀錄與聲明條文均由 AI 初步撰寫，測試階段請主辦方於課後自行匯出備份
+        </p>
       </footer>
 
       {/* 版本更新歷程彈窗 */}
@@ -475,7 +493,7 @@ export default function LoginPage() {
           onClick={() => setShowChangelog(false)}
         >
           <div
-            className="bg-white rounded-3xl max-w-xl w-full max-h-[82vh] flex flex-col shadow-2xl overflow-hidden"
+            className="bg-white rounded-3xl max-w-xl w-full max-h-[84vh] flex flex-col shadow-2xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="p-5 sm:p-6 border-b border-slate-100 flex items-center justify-between">
@@ -497,6 +515,15 @@ export default function LoginPage() {
             </div>
 
             <div className="p-5 sm:p-6 overflow-y-auto space-y-4 text-xs">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2 leading-relaxed">
+                <span className="material-symbols-rounded text-[18px] text-amber-600 shrink-0 mt-0.5">
+                  smart_toy
+                </span>
+                <span>
+                  <strong>AI 初步撰寫註記：</strong>本版本更新紀錄係由 AI 依開發與迭代歷程初步撰寫整理，實際功能細節以系統當下運作介面為準。
+                </span>
+              </div>
+
               {APP_RELEASE_NOTES.map((rel) => (
                 <div
                   key={rel.version}
@@ -533,6 +560,105 @@ export default function LoginPage() {
                 className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold"
               >
                 我知道了
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 方案 B：版權、隱私與免責聲明彈窗 */}
+      {showLegalModal && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowLegalModal(false)}
+        >
+          <div
+            className="bg-white rounded-3xl max-w-xl w-full max-h-[84vh] flex flex-col shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-5 sm:p-6 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <span className="text-xs font-extrabold text-indigo-600">
+                  {APP_STAGE} {APP_VERSION}・使用條款與權責告知
+                </span>
+                <h3 className="text-lg font-extrabold text-slate-800 mt-0.5">
+                  版權、隱私與免責聲明
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLegalModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <span className="material-symbols-rounded">close</span>
+              </button>
+            </div>
+
+            <div className="p-5 sm:p-6 overflow-y-auto space-y-4 text-xs text-slate-700 leading-relaxed">
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2">
+                <span className="material-symbols-rounded text-[18px] text-amber-600 shrink-0 mt-0.5">
+                  smart_toy
+                </span>
+                <span>
+                  <strong>AI 初步撰寫註記：</strong>本「版權、隱私與免責聲明」內容係由 AI 依實務規範初步撰寫整理（非正式律師法律意見），供測試版試用階段權責告知使用；正式對外營運或商業簽約前，建議依實際需求修訂或諮詢專業法律意見。
+                </span>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1.5">
+                <h4 className="font-extrabold text-slate-900 text-sm flex items-center gap-1.5">
+                  <span className="material-symbols-rounded text-[18px] text-indigo-600">
+                    copyright
+                  </span>
+                  一、智慧財產與 AI 輔助開發說明
+                </h4>
+                <p>
+                  本系統之整體功能企劃、業務流程設計、介面排版與原創說明文案由{' '}
+                  <strong>{APP_OWNER_NAME || '本系統建置方（署名預留）'}</strong>{' '}
+                  主導規劃，並運用人工智慧（AI）工具輔助程式撰寫與版本迭代。
+                </p>
+                <p className="text-slate-500">
+                  系統底層使用 React、Vite、Tailwind CSS、SweetAlert2、SheetJS 與 Supabase 等開源套件（MIT／Apache 授權）；未經建置方同意，請勿冒名架設或直接整站轉售。
+                </p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1.5">
+                <h4 className="font-extrabold text-slate-900 text-sm flex items-center gap-1.5">
+                  <span className="material-symbols-rounded text-[18px] text-amber-600">
+                    gpp_maybe
+                  </span>
+                  二、Beta 測試版服務免責聲明
+                </h4>
+                <p>
+                  本網站目前處於 <strong>{APP_STAGE}</strong> 階段，運行於免費雲端基礎設施（Vercel、Supabase 免費方案），不保證服務 100% 不中斷或零延遲（例如連續 7 天無活動將觸發免費資料庫休眠）。
+                </p>
+                <p>
+                  各開課主辦方與助教<strong>務必於結訓當日自行匯出「防偽核銷 PDF 清冊」與「Excel（.xlsx）總表」離線保存備份</strong>；因第三方雲端中斷、網路異常、裝置 GPS 室內誤差或未依規備份所致之資料遺失或核銷延誤，本系統建置方不負損害賠償責任。
+                </p>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1.5">
+                <h4 className="font-extrabold text-slate-900 text-sm flex items-center gap-1.5">
+                  <span className="material-symbols-rounded text-[18px] text-emerald-600">
+                    shield_person
+                  </span>
+                  三、個人資料保護與權責界定
+                </h4>
+                <p>
+                  本系統僅作為課程出勤登記與核銷輔助工具，並透過資料庫 RLS（資料列層級安全）確保不同主辦方帳號間資料嚴格隔離。
+                </p>
+                <p>
+                  各課程所蒐集之學員姓名、單位、職稱、請假資料、GPS 距離與手寫電子簽名，其蒐集目的、告知義務與保存管理權責皆歸屬該課程之<strong>開課主辦方</strong>，主辦方應遵守我國《個人資料保護法》及相關補助計畫規範（政府公開班建議優先啟用「白名單隱私比對模式」保護學員個資）。
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 bg-slate-50 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowLegalModal(false)}
+                className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold"
+              >
+                我已了解並關閉
               </button>
             </div>
           </div>

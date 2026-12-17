@@ -1,6 +1,8 @@
-// 系統版本資訊與更新歷程（顯示於登入頁版號標示與更新紀錄彈窗）
+// 系統版本資訊、預留署名設定與更新歷程（顯示於登入頁版號標示與更新紀錄彈窗）
 export const APP_VERSION = 'v1.4.0'
 export const APP_STAGE = 'Beta 測試版'
+// 預留版權署名：目前先留空（''），日後填寫個人姓名、品牌名或單位名稱即自動套用於頁尾與聲明彈窗
+export const APP_OWNER_NAME = ''
 export const APP_RELEASE_NOTES = [
   {
     version: 'v1.4.0',
