@@ -1,3 +1,54 @@
+// 系統版本資訊與更新歷程（顯示於登入頁版號標示與更新紀錄彈窗）
+export const APP_VERSION = 'v1.4.0'
+export const APP_STAGE = 'Beta 測試版'
+export const APP_RELEASE_NOTES = [
+  {
+    version: 'v1.4.0',
+    tag: '最新',
+    title: '電子簽名、學員白名單與進行中 QR 重開控制',
+    items: [
+      '新增輕量級 SVG 向量手寫電子簽名板（開關式控制），親筆筆跡納入 SHA-256 防竄改鏈並直接印於核銷 PDF。',
+      '新增三模式學員白名單（自由填寫／小班下拉點選／政府班隱私比對），支援 Excel 貼上匯入、臨時插班與自動缺席統計。',
+      '修正進行中 QR 投影視窗縮小或重整後可從後台卡片一鍵重開、延長 +5 分鐘與提前截止。',
+      '於登入頁加入 Beta 測試版版號標示、更新歷程與主辦方／學員實務使用限制提醒。'
+    ]
+  },
+  {
+    version: 'v1.3.0',
+    tag: '',
+    title: '主辦方開關式 GPS 雙模式定位防代簽',
+    items: [
+      '新增 GPS 三段式開關（關閉／軟性記錄警示／硬性距離阻擋）與教室座標一鍵抓取。',
+      '採用瀏覽器原生定位＋資料庫 Haversine 球面公式免接付費地圖 API，距離紀錄同步寫入核銷清冊與 Excel。'
+    ]
+  },
+  {
+    version: 'v1.2.0',
+    tag: '',
+    title: '政府核銷防竄改 SHA-256 雜湊鏈與查核平台',
+    items: [
+      '新增不可竄改資料庫觸發器、SHA-256 區塊鏈雜湊稽核鏈、政府核銷防偽 PDF 清冊與唯讀線上查核頁。',
+      '新增助教人工異常補登（強制填寫原因並獨立標註來源留痕）。'
+    ]
+  },
+  {
+    version: 'v1.1.0',
+    tag: '',
+    title: '每門課程獨立自訂「簽到與請假」表單欄位',
+    items: [
+      '支援自由增減、改名、排序文字框與下拉選單欄位，Excel 匯出自動對應最新自訂欄位。'
+    ]
+  },
+  {
+    version: 'v1.0.0',
+    tag: '',
+    title: 'PWA 限時動態點名與線上請假系統上線',
+    items: [
+      '建立免安裝 App 限時動態短網址簽到退、Realtime 即時簽到看板、線上請假累計時數與課後回饋。'
+    ]
+  }
+]
+
 // 產生完整應用程式網址（相容正式網域、localhost 與本機 file:// 直接預覽）
 export function buildAppUrl(routePath) {
   const cleanRoute = routePath.startsWith('/') ? routePath : `/${routePath}`
