@@ -301,3 +301,75 @@ export function formatGpsSummary(gpsStatus, distanceMeters) {
   if (gpsStatus === 'no_permission') return '未授權定位'
   return ''
 }
+
+// 輕量級 SVG 向量簽名畫布標準座標系（360x140）
+export const SIGNATURE_VIEWBOX = '0 0 360 140'
+
+export function isValidSignaturePath(pathData) {
+  if (typeof pathData !== 'string') return false
+  const trimmed = pathData.trim()
+  return trimmed.startsWith('M') && trimmed.length >= 8
+}
+
+export function formatSignatureSummary(pathData) {
+  return isValidSignaturePath(pathData) ? '已親簽(詳見核銷PDF)' : '-'
+}
+
+// 標準化學員白名單陣列（最多支援 500 人，自動去重）
+export function normalizeRosterList(list) {
+  if (!Array.isArray(list)) return []
+  const seen = new Set()
+  const out = []
+  for (const item of list) {
+    if (!item) continue
+    const rawName = typeof item === 'string' ? item : item.name
+    const name = String(rawName || '').trim()
+    if (!name) continue
+    const key = name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      name,
+      company: typeof item === 'object' ? String(item.company || '').trim() : '',
+      title: typeof item === 'object' ? String(item.title || '').trim() : ''
+    })
+    if (out.length >= 500) break
+  }
+  return out
+}
+
+// 解析從 Excel 或文字檔批次貼上的學員名單（支援 Tab、逗號、全形逗號分隔：姓名[, 公司[, 職稱]]）
+export function parseRosterBulkText(text) {
+  if (!text || typeof text !== 'string') return []
+  const lines = text.split(/\r?\n/)
+  const parsed = []
+  for (const line of lines) {
+    const clean = line.trim()
+    if (!clean) continue
+    const parts = clean.includes('\t')
+      ? clean.split('\t').map((s) => s.trim())
+      : clean.split(/[,，]/).map((s) => s.trim())
+    const name = parts[0] || ''
+    if (!name) continue
+    // 自動跳過常見表頭文字
+    if (['姓名', '學員姓名', '名字', 'name'].includes(name.toLowerCase()) && parsed.length === 0) {
+      continue
+    }
+    parsed.push({
+      name,
+      company: parts[1] || '',
+      title: parts[2] || ''
+    })
+  }
+  return normalizeRosterList(parsed)
+}
+
+export function formatRosterToText(list) {
+  return normalizeRosterList(list)
+    .map((p) => {
+      if (p.company && p.title) return `${p.name}, ${p.company}, ${p.title}`
+      if (p.company) return `${p.name}, ${p.company}`
+      return p.name
+    })
+    .join('\n')
+}

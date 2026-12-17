@@ -6,8 +6,10 @@ import {
   normalizeCheckinFields,
   computeSha256Hex,
   buildAuditPayload,
-  formatDistanceText
+  formatDistanceText,
+  isValidSignaturePath
 } from '../lib/codes'
+import { SignaturePreviewSvg } from '../components/SignaturePad'
 
 function renderVerifyGpsBadge(gpsStatus, distanceMeters) {
   if (!gpsStatus || gpsStatus === 'off') return null
@@ -341,25 +343,38 @@ export default function VerifyPage() {
                                     f.isPrimary ? 'font-bold text-slate-900' : 'text-slate-600'
                                   }`}
                                 >
-                                  {getVerifyCellValue(a, f)}
+                                  <span>{getVerifyCellValue(a, f)}</span>
+                                  {f.isPrimary && a.is_walkin && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold">
+                                      臨時插班
+                                    </span>
+                                  )}
                                 </td>
                               ))}
                               <td className="py-3 px-3 whitespace-nowrap">
                                 {a.checked_in_at ? (
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="font-mono font-semibold text-slate-800">
-                                      {formatTaiwanDateTime(a.checked_in_at)}
-                                    </span>
-                                    <span
-                                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                                        manualIn
-                                          ? 'bg-amber-100 text-amber-800'
-                                          : 'bg-emerald-100 text-emerald-800'
-                                      }`}
-                                    >
-                                      {manualIn ? '人工補登' : '本人掃碼'}
-                                    </span>
-                                    {renderVerifyGpsBadge(a.checkin_gps_status, a.checkin_distance_m)}
+                                  <div className="space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-mono font-semibold text-slate-800">
+                                        {formatTaiwanDateTime(a.checked_in_at)}
+                                      </span>
+                                      <span
+                                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                          manualIn
+                                            ? 'bg-amber-100 text-amber-800'
+                                            : 'bg-emerald-100 text-emerald-800'
+                                        }`}
+                                      >
+                                        {manualIn ? '人工補登' : '本人掃碼'}
+                                      </span>
+                                      {renderVerifyGpsBadge(a.checkin_gps_status, a.checkin_distance_m)}
+                                    </div>
+                                    {isValidSignaturePath(a.checkin_signature_svg) && (
+                                      <SignaturePreviewSvg
+                                        pathData={a.checkin_signature_svg}
+                                        className="w-24 h-8"
+                                      />
+                                    )}
                                   </div>
                                 ) : (
                                   <span className="text-slate-300">-</span>
@@ -367,20 +382,28 @@ export default function VerifyPage() {
                               </td>
                               <td className="py-3 px-3 whitespace-nowrap">
                                 {a.checked_out_at ? (
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <span className="font-mono font-semibold text-slate-800">
-                                      {formatTaiwanDateTime(a.checked_out_at)}
-                                    </span>
-                                    <span
-                                      className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
-                                        manualOut
-                                          ? 'bg-amber-100 text-amber-800'
-                                          : 'bg-emerald-100 text-emerald-800'
-                                      }`}
-                                    >
-                                      {manualOut ? '人工補登' : '本人掃碼'}
-                                    </span>
-                                    {renderVerifyGpsBadge(a.checkout_gps_status, a.checkout_distance_m)}
+                                  <div className="space-y-1">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-mono font-semibold text-slate-800">
+                                        {formatTaiwanDateTime(a.checked_out_at)}
+                                      </span>
+                                      <span
+                                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                                          manualOut
+                                            ? 'bg-amber-100 text-amber-800'
+                                            : 'bg-emerald-100 text-emerald-800'
+                                        }`}
+                                      >
+                                        {manualOut ? '人工補登' : '本人掃碼'}
+                                      </span>
+                                      {renderVerifyGpsBadge(a.checkout_gps_status, a.checkout_distance_m)}
+                                    </div>
+                                    {isValidSignaturePath(a.checkout_signature_svg) && (
+                                      <SignaturePreviewSvg
+                                        pathData={a.checkout_signature_svg}
+                                        className="w-24 h-8"
+                                      />
+                                    )}
                                   </div>
                                 ) : (
                                   <span className="text-slate-300">-</span>

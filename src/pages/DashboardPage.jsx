@@ -26,10 +26,14 @@ import {
   DEFAULT_CHECKIN_FIELDS,
   DEFAULT_LEAVE_FIELDS,
   normalizeCheckinFields,
-  normalizeLeaveFields
+  normalizeLeaveFields,
+  normalizeRosterList,
+  isValidSignaturePath
 } from '../lib/codes'
 import InstallPwaButton from '../components/InstallPwaButton'
 import FieldConfigEditor from '../components/FieldConfigEditor'
+import RosterEditor from '../components/RosterEditor'
+import { SignaturePreviewSvg } from '../components/SignaturePad'
 import ManualMakeUpModal from '../components/ManualMakeUpModal'
 import AuditPdfModal from '../components/AuditPdfModal'
 
@@ -100,19 +104,27 @@ export default function DashboardPage() {
     DEFAULT_LEAVE_FIELDS.map((f) => ({ ...f }))
   )
   const [newEditorTab, setNewEditorTab] = useState('checkin')
+  const [newRosterMode, setNewRosterMode] = useState('open')
+  const [newRosterAllowWalkin, setNewRosterAllowWalkin] = useState(true)
+  const [newRosterList, setNewRosterList] = useState([])
+  const [newSignatureMode, setNewSignatureMode] = useState('off')
   const [showNewFieldsEditor, setShowNewFieldsEditor] = useState(false)
   const [creating, setCreating] = useState(false)
 
-  // 編輯既有課程自訂欄位彈窗
+  // 編輯既有課程自訂欄位、白名單與電子簽名彈窗
   const [editingCourse, setEditingCourse] = useState(null)
   const [editCourseName, setEditCourseName] = useState('')
   const [editLeaveLimit, setEditLeaveLimit] = useState(6)
   const [editFields, setEditFields] = useState([])
   const [editLeaveFields, setEditLeaveFields] = useState([])
+  const [editRosterMode, setEditRosterMode] = useState('open')
+  const [editRosterAllowWalkin, setEditRosterAllowWalkin] = useState(true)
+  const [editRosterList, setEditRosterList] = useState([])
+  const [editSignatureMode, setEditSignatureMode] = useState('off')
   const [editModalTab, setEditModalTab] = useState('checkin')
   const [savingConfig, setSavingConfig] = useState(false)
 
-  // 開啟限時點名設定視窗（含選配 GPS 雙模式控制）
+  // 開啟限時點名設定視窗（含選配 GPS、電子簽名與白名單控制）
   const [setupCourse, setSetupCourse] = useState(null)
   const [selectedAction, setSelectedAction] = useState('checkin')
   const [selectedDuration, setSelectedDuration] = useState(20)
@@ -120,6 +132,9 @@ export default function DashboardPage() {
   const [gpsCoordsInput, setGpsCoordsInput] = useState('')
   const [gpsRadius, setGpsRadius] = useState(200)
   const [locatingClassroom, setLocatingClassroom] = useState(false)
+  const [sessionSignatureMode, setSessionSignatureMode] = useState('off') // 'off' | 'checkin_only' | 'both'
+  const [sessionRosterMode, setSessionRosterMode] = useState('open') // 'open' | 'dropdown' | 'verify_only'
+  const [sessionRosterAllowWalkin, setSessionRosterAllowWalkin] = useState(true)
 
   // 投影幕進行中場次視窗
   const [activeModal, setActiveModal] = useState(null)
@@ -213,19 +228,27 @@ export default function DashboardPage() {
         name: newCourseName,
         leaveHourLimit: newLeaveLimit,
         checkinFields: newCourseFields,
-        leaveFields: newLeaveFields
+        leaveFields: newLeaveFields,
+        signatureMode: newSignatureMode,
+        rosterMode: newRosterMode,
+        rosterAllowWalkin: newRosterAllowWalkin,
+        rosterList: newRosterList
       })
       setNewCourseName('')
       setNewLeaveLimit(6)
       setNewCourseFields(DEFAULT_CHECKIN_FIELDS.map((f) => ({ ...f })))
       setNewLeaveFields(DEFAULT_LEAVE_FIELDS.map((f) => ({ ...f })))
+      setNewRosterMode('open')
+      setNewRosterAllowWalkin(true)
+      setNewRosterList([])
+      setNewSignatureMode('off')
       setShowNewFieldsEditor(false)
       await loadDashboard(user)
       Swal.fire({
         toast: true,
         position: 'top-end',
         icon: 'success',
-        title: '課程與簽到／請假自訂欄位已建立！',
+        title: '課程與簽到／白名單／電子簽名設定已建立！',
         showConfirmButton: false,
         timer: 2200
       })
@@ -253,6 +276,10 @@ export default function DashboardPage() {
         options: [...(f.options || [])]
       }))
     )
+    setEditRosterMode(course.roster_mode || 'open')
+    setEditRosterAllowWalkin(course.roster_allow_walkin !== false)
+    setEditRosterList(normalizeRosterList(course.roster_list))
+    setEditSignatureMode(course.signature_mode || 'off')
   }
 
   const handleSaveCourseConfig = async (e) => {
@@ -266,7 +293,11 @@ export default function DashboardPage() {
         name: editCourseName,
         leaveHourLimit: editLeaveLimit,
         checkinFields: editFields,
-        leaveFields: editLeaveFields
+        leaveFields: editLeaveFields,
+        signatureMode: editSignatureMode,
+        rosterMode: editRosterMode,
+        rosterAllowWalkin: editRosterAllowWalkin,
+        rosterList: editRosterList
       })
       setEditingCourse(null)
       await loadDashboard(user)
@@ -274,7 +305,7 @@ export default function DashboardPage() {
         toast: true,
         position: 'top-end',
         icon: 'success',
-        title: '課程簽到與請假欄位設定已更新！',
+        title: '課程欄位、白名單與電子簽名設定已更新！',
         showConfirmButton: false,
         timer: 2000
       })
@@ -411,6 +442,9 @@ export default function DashboardPage() {
     }
 
     try {
+      const rosterCount = normalizeRosterList(setupCourse.roster_list).length
+      const effectiveRosterMode =
+        sessionRosterMode !== 'open' && rosterCount === 0 ? 'open' : sessionRosterMode
       const session = await createAttendanceSession(user, {
         courseId: setupCourse.id,
         actionType: selectedAction,
@@ -418,7 +452,10 @@ export default function DashboardPage() {
         gpsMode,
         gpsLat: parsedLat,
         gpsLng: parsedLng,
-        gpsRadiusMeters: gpsRadius
+        gpsRadiusMeters: gpsRadius,
+        signatureMode: sessionSignatureMode,
+        rosterMode: effectiveRosterMode,
+        rosterAllowWalkin: sessionRosterAllowWalkin
       })
       setActiveModal({ course: setupCourse, session })
       setSetupCourse(null)
@@ -664,7 +701,7 @@ export default function DashboardPage() {
 
             {showNewFieldsEditor && (
               <div className="pt-4 border-t border-slate-100 space-y-4">
-                <div className="inline-flex p-1 rounded-2xl bg-slate-100 gap-1">
+                <div className="inline-flex flex-wrap p-1 rounded-2xl bg-slate-100 gap-1">
                   <button
                     type="button"
                     onClick={() => setNewEditorTab('checkin')}
@@ -687,6 +724,17 @@ export default function DashboardPage() {
                   >
                     📋 線上請假單欄位 ({newLeaveFields.length})
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setNewEditorTab('roster')}
+                    className={`px-4 py-2 rounded-xl text-xs font-extrabold transition ${
+                      newEditorTab === 'roster'
+                        ? 'bg-white text-emerald-700 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    👥 白名單與電子簽名 ({newRosterList.length}人)
+                  </button>
                 </div>
 
                 {newEditorTab === 'checkin' ? (
@@ -695,11 +743,24 @@ export default function DashboardPage() {
                     fields={newCourseFields}
                     onChange={setNewCourseFields}
                   />
-                ) : (
+                ) : newEditorTab === 'leave' ? (
                   <FieldConfigEditor
                     mode="leave"
                     fields={newLeaveFields}
                     onChange={setNewLeaveFields}
+                  />
+                ) : (
+                  <RosterEditor
+                    rosterMode={newRosterMode}
+                    rosterAllowWalkin={newRosterAllowWalkin}
+                    rosterList={newRosterList}
+                    signatureMode={newSignatureMode}
+                    onChange={(next) => {
+                      setNewRosterMode(next.rosterMode)
+                      setNewRosterAllowWalkin(next.rosterAllowWalkin)
+                      setNewRosterList(next.rosterList)
+                      setNewSignatureMode(next.signatureMode)
+                    }}
                   />
                 )}
               </div>
@@ -758,6 +819,15 @@ export default function DashboardPage() {
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
+                            onClick={() => handleOpenEditFields(course, 'roster')}
+                            title="設定學員白名單與手寫電子簽名開關"
+                            className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold flex items-center gap-1 transition"
+                          >
+                            <span className="material-symbols-rounded text-[16px]">groups</span>
+                            <span>白名單／簽名</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleOpenEditFields(course, 'checkin')}
                             title="修改簽到退與請假單自訂欄位"
                             className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold flex items-center gap-1 transition"
@@ -803,8 +873,8 @@ export default function DashboardPage() {
                         </div>
                       </div>
 
-                      {/* 三項即時數據標籤 */}
-                      <div className="mt-3 flex flex-wrap gap-2 text-xs">
+                      {/* 即時數據與功能狀態標籤 */}
+                      <div className="mt-3 flex flex-wrap gap-1.5 text-xs">
                         <span className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 font-semibold">
                           簽到退：{course.attendanceCount || 0} 筆
                         </span>
@@ -814,6 +884,16 @@ export default function DashboardPage() {
                         <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-semibold">
                           課後回饋：{course.feedbackCount || 0} 則
                         </span>
+                        {normalizeRosterList(course.roster_list).length > 0 && (
+                          <span className="px-2.5 py-1 rounded-lg bg-teal-50 text-teal-800 border border-teal-200 font-bold">
+                            👥 白名單：{normalizeRosterList(course.roster_list).length} 人
+                          </span>
+                        )}
+                        {course.signature_mode && course.signature_mode !== 'off' && (
+                          <span className="px-2.5 py-1 rounded-lg bg-violet-50 text-violet-800 border border-violet-200 font-bold">
+                            ✍️ 電子簽名已啟用
+                          </span>
+                        )}
                       </div>
 
                       {/* 固定請假短網址列 */}
@@ -876,6 +956,9 @@ export default function DashboardPage() {
                             setSelectedDuration(20)
                             setGpsMode(course.gps_mode || 'off')
                             setGpsRadius(Number(course.gps_radius_meters) || 200)
+                            setSessionSignatureMode(course.signature_mode || 'off')
+                            setSessionRosterMode(course.roster_mode || 'open')
+                            setSessionRosterAllowWalkin(course.roster_allow_walkin !== false)
                             if (course.gps_lat && course.gps_lng) {
                               setGpsCoordsInput(`${course.gps_lat}, ${course.gps_lng}`)
                             } else {
@@ -990,7 +1073,7 @@ export default function DashboardPage() {
               </div>
 
               <div className="pt-2 border-t border-slate-100 space-y-4">
-                <div className="inline-flex p-1 rounded-2xl bg-slate-100 gap-1">
+                <div className="inline-flex flex-wrap p-1 rounded-2xl bg-slate-100 gap-1">
                   <button
                     type="button"
                     onClick={() => setEditModalTab('checkin')}
@@ -1000,7 +1083,7 @@ export default function DashboardPage() {
                         : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    📝 簽到／簽退欄位設定 ({editFields.length})
+                    📝 簽到／簽退欄位 ({editFields.length})
                   </button>
                   <button
                     type="button"
@@ -1011,17 +1094,41 @@ export default function DashboardPage() {
                         : 'text-slate-500 hover:text-slate-800'
                     }`}
                   >
-                    📋 線上請假單欄位設定 ({editLeaveFields.length})
+                    📋 線上請假單欄位 ({editLeaveFields.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditModalTab('roster')}
+                    className={`px-4 py-2 rounded-xl text-xs font-extrabold transition ${
+                      editModalTab === 'roster'
+                        ? 'bg-white text-emerald-700 shadow-sm'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    👥 白名單與電子簽名 ({editRosterList.length}人)
                   </button>
                 </div>
 
                 {editModalTab === 'checkin' ? (
                   <FieldConfigEditor mode="checkin" fields={editFields} onChange={setEditFields} />
-                ) : (
+                ) : editModalTab === 'leave' ? (
                   <FieldConfigEditor
                     mode="leave"
                     fields={editLeaveFields}
                     onChange={setEditLeaveFields}
+                  />
+                ) : (
+                  <RosterEditor
+                    rosterMode={editRosterMode}
+                    rosterAllowWalkin={editRosterAllowWalkin}
+                    rosterList={editRosterList}
+                    signatureMode={editSignatureMode}
+                    onChange={(next) => {
+                      setEditRosterMode(next.rosterMode)
+                      setEditRosterAllowWalkin(next.rosterAllowWalkin)
+                      setEditRosterList(next.rosterList)
+                      setEditSignatureMode(next.signatureMode)
+                    }}
                   />
                 )}
               </div>
@@ -1216,6 +1323,116 @@ export default function DashboardPage() {
               )}
             </div>
 
+            {/* 4. 手寫電子簽名開關 */}
+            <div className="p-4 rounded-2xl bg-violet-50/60 border border-violet-200/80 space-y-2.5">
+              <label className="text-xs font-extrabold text-violet-900 flex items-center gap-1">
+                <span className="material-symbols-rounded text-[18px] text-violet-600">draw</span>
+                4. 手寫電子簽名（選配開關）
+              </label>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { key: 'off', title: '關閉簽名', sub: '快速免手寫' },
+                  { key: 'checkin_only', title: '僅簽到須簽', sub: '簽到留筆跡' },
+                  { key: 'both', title: '簽到＋簽退皆簽', sub: '政府核銷推薦' }
+                ].map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setSessionSignatureMode(opt.key)}
+                    className={`p-2 rounded-xl border text-left transition ${
+                      sessionSignatureMode === opt.key
+                        ? 'bg-white border-violet-600 ring-2 ring-violet-100'
+                        : 'bg-white/70 border-slate-200 hover:bg-white'
+                    }`}
+                  >
+                    <div
+                      className={`text-xs font-extrabold ${
+                        sessionSignatureMode === opt.key ? 'text-violet-700' : 'text-slate-700'
+                      }`}
+                    >
+                      {opt.title}
+                    </div>
+                    <div className="text-[10px] text-slate-400 mt-0.5">{opt.sub}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 5. 學員白名單控制開關 */}
+            {(() => {
+              const rosterCount = normalizeRosterList(setupCourse.roster_list).length
+              return (
+                <div className="p-4 rounded-2xl bg-emerald-50/60 border border-emerald-200/80 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-extrabold text-emerald-900 flex items-center gap-1">
+                      <span className="material-symbols-rounded text-[18px] text-emerald-600">
+                        groups
+                      </span>
+                      5. 學員白名單模式（已建 {rosterCount} 人）
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const target = setupCourse
+                        setSetupCourse(null)
+                        handleOpenEditFields(target, 'roster')
+                      }}
+                      className="text-[11px] font-bold text-emerald-700 hover:text-emerald-900 underline"
+                    >
+                      {rosterCount > 0 ? '管理名單' : '+ 匯入名單'}
+                    </button>
+                  </div>
+
+                  {rosterCount === 0 ? (
+                    <p className="text-[11px] text-slate-500">
+                      此課程尚未建立預建名單，目前為「自由填寫模式」。若為小班制，可點右上方「+ 匯入名單」直接貼上 Excel 姓名清單。
+                    </p>
+                  ) : (
+                    <>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {[
+                          { key: 'open', title: '自由填寫', sub: '不限制名單' },
+                          { key: 'dropdown', title: '下拉點選名單', sub: '小班零錯字' },
+                          { key: 'verify_only', title: '隱私比對', sub: '不公開全名單' }
+                        ].map((m) => (
+                          <button
+                            key={m.key}
+                            type="button"
+                            onClick={() => setSessionRosterMode(m.key)}
+                            className={`p-2 rounded-xl border text-left transition ${
+                              sessionRosterMode === m.key
+                                ? 'bg-white border-emerald-600 ring-2 ring-emerald-100'
+                                : 'bg-white/70 border-slate-200 hover:bg-white'
+                            }`}
+                          >
+                            <div
+                              className={`text-xs font-extrabold ${
+                                sessionRosterMode === m.key ? 'text-emerald-700' : 'text-slate-700'
+                              }`}
+                            >
+                              {m.title}
+                            </div>
+                            <div className="text-[10px] text-slate-400 mt-0.5">{m.sub}</div>
+                          </button>
+                        ))}
+                      </div>
+                      {sessionRosterMode !== 'open' && (
+                        <label className="flex items-center gap-2 text-[11px] text-emerald-900 cursor-pointer pt-1">
+                          <input
+                            type="checkbox"
+                            checked={sessionRosterAllowWalkin}
+                            onChange={(e) => setSessionRosterAllowWalkin(e.target.checked)}
+                            className="rounded text-emerald-600"
+                          />
+                          <span>允許名單外學員登記（自動標註「臨時插班」）</span>
+                        </label>
+                      )}
+                    </>
+                  )}
+                </div>
+              )
+            })()}
+
             <div className="pt-1 flex gap-2.5">
               <button
                 type="button"
@@ -1365,7 +1582,13 @@ export default function DashboardPage() {
                       <p className="text-xs text-slate-500 font-semibold">今日已簽到</p>
                       <p className="text-3xl font-black text-emerald-600 mt-1">
                         {checkedInCount}
-                        <span className="text-xs font-bold text-slate-400 ml-1">人</span>
+                        {normalizeRosterList(activeModal.course.roster_list).length > 0 ? (
+                          <span className="text-xs font-bold text-slate-400 ml-1">
+                            / {normalizeRosterList(activeModal.course.roster_list).length} 人
+                          </span>
+                        ) : (
+                          <span className="text-xs font-bold text-slate-400 ml-1">人</span>
+                        )}
                       </p>
                     </div>
                     <div className="bg-white p-3.5 rounded-xl border border-slate-200/70 text-center">
@@ -1375,6 +1598,29 @@ export default function DashboardPage() {
                         <span className="text-xs font-bold text-slate-400 ml-1">人</span>
                       </p>
                     </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap gap-1.5 text-[11px]">
+                    {activeModal.session.gps_mode && activeModal.session.gps_mode !== 'off' && (
+                      <span className="px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-bold">
+                        📍 GPS：{activeModal.session.gps_mode === 'enforce' ? '硬性阻擋' : '軟性警示'}
+                      </span>
+                    )}
+                    {activeModal.session.signature_mode &&
+                      activeModal.session.signature_mode !== 'off' && (
+                        <span className="px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 font-bold">
+                          ✍️ 手寫電子簽名開啟中
+                        </span>
+                      )}
+                    {activeModal.session.roster_mode &&
+                      activeModal.session.roster_mode !== 'open' && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">
+                          👥{' '}
+                          {activeModal.session.roster_mode === 'dropdown'
+                            ? '白名單下拉點選'
+                            : '白名單隱私比對'}
+                        </span>
+                      )}
                   </div>
 
                   {liveAttendances.length > 0 && (
@@ -1430,9 +1676,17 @@ export default function DashboardPage() {
               </div>
             </div>
 
-            <div className="px-6 pt-3 bg-slate-50 border-b border-slate-200 flex gap-2">
+            <div className="px-6 pt-3 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-2">
               {[
                 { key: 'attendances', label: `簽到退紀錄 (${recordsModal.attendances.length})` },
+                ...(normalizeRosterList(recordsModal.course.roster_list).length > 0
+                  ? [
+                      {
+                        key: 'absent',
+                        label: `缺席統計（名單 ${normalizeRosterList(recordsModal.course.roster_list).length} 人）`
+                      }
+                    ]
+                  : []),
                 { key: 'leaves', label: `請假紀錄 (${recordsModal.leaveRequests.length})` },
                 { key: 'feedbacks', label: `每日回饋 (${recordsModal.dailyFeedbacks.length})` }
               ].map((t) => (
@@ -1452,6 +1706,80 @@ export default function DashboardPage() {
             </div>
 
             <div className="p-6 overflow-y-auto flex-1 text-xs">
+              {recordsModal.tab === 'absent' && (() => {
+                const roster = normalizeRosterList(recordsModal.course.roster_list)
+                const dates = Array.from(
+                  new Set(recordsModal.attendances.map((a) => a.attendance_date))
+                ).sort()
+                const targetDate = recordsModal.absentDate || dates[dates.length - 1] || ''
+                const signedSet = new Set(
+                  recordsModal.attendances
+                    .filter((a) => (!targetDate || a.attendance_date === targetDate) && a.checked_in_at)
+                    .map((a) => (a.student_name || '').trim().toLowerCase())
+                )
+                const absentList = roster.filter((p) => !signedSet.has(p.name.toLowerCase()))
+                const presentCount = roster.length - absentList.length
+                return (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-4 rounded-2xl bg-slate-50 border border-slate-200">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <span className="px-3 py-1 rounded-xl bg-white border border-slate-200 font-bold text-slate-700">
+                          應到：{roster.length} 人
+                        </span>
+                        <span className="px-3 py-1 rounded-xl bg-emerald-50 border border-emerald-200 font-bold text-emerald-700">
+                          實到：{presentCount} 人
+                        </span>
+                        <span className="px-3 py-1 rounded-xl bg-rose-50 border border-rose-200 font-bold text-rose-700">
+                          未簽到／缺席：{absentList.length} 人
+                        </span>
+                      </div>
+                      {dates.length > 0 && (
+                        <select
+                          value={targetDate}
+                          onChange={(e) =>
+                            setRecordsModal((prev) => ({ ...prev, absentDate: e.target.value }))
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 font-bold text-slate-700"
+                        >
+                          {dates.map((d) => (
+                            <option key={d} value={d}>
+                              比對日期：{d}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </div>
+
+                    {absentList.length === 0 ? (
+                      <div className="py-10 text-center text-emerald-600 font-extrabold">
+                        🎉 全員到齊！名單內學員皆已完成簽到。
+                      </div>
+                    ) : (
+                      <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                        {absentList.map((p, i) => (
+                          <div
+                            key={`${p.name}-${i}`}
+                            className="p-3 rounded-xl bg-rose-50/50 border border-rose-200/80 flex items-center justify-between gap-2"
+                          >
+                            <div>
+                              <div className="font-extrabold text-slate-800">{p.name}</div>
+                              {(p.company || p.title) && (
+                                <div className="text-[11px] text-slate-500">
+                                  {[p.company, p.title].filter(Boolean).join('・')}
+                                </div>
+                              )}
+                            </div>
+                            <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-700 text-[10px] font-bold shrink-0">
+                              未簽到
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })()}
+
               {recordsModal.tab === 'attendances' && (() => {
                 const modalFields = normalizeCheckinFields(recordsModal.course.checkin_fields)
                 return (
@@ -1465,8 +1793,8 @@ export default function DashboardPage() {
                               {f.label}
                             </th>
                           ))}
-                          <th className="py-2.5 px-3 whitespace-nowrap">簽到時間</th>
-                          <th className="py-2.5 px-3 whitespace-nowrap">簽退時間</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">簽到時間與簽名</th>
+                          <th className="py-2.5 px-3 whitespace-nowrap">簽退時間與簽名</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
@@ -1492,7 +1820,12 @@ export default function DashboardPage() {
                                     f.isPrimary ? 'font-bold text-slate-800' : 'text-slate-600'
                                   }`}
                                 >
-                                  {getAttendanceFieldValue(a, f)}
+                                  <span>{getAttendanceFieldValue(a, f)}</span>
+                                  {f.isPrimary && a.is_walkin && (
+                                    <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold">
+                                      臨時插班
+                                    </span>
+                                  )}
                                 </td>
                               ))}
                               <td className="py-2.5 px-3 text-emerald-700 font-mono whitespace-nowrap">
@@ -1512,6 +1845,14 @@ export default function DashboardPage() {
                                         : '⚠️ 未授權定位'}
                                   </span>
                                 )}
+                                {isValidSignaturePath(a.checkin_signature_svg) && (
+                                  <div className="mt-1">
+                                    <SignaturePreviewSvg
+                                      pathData={a.checkin_signature_svg}
+                                      className="w-24 h-9"
+                                    />
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2.5 px-3 text-indigo-700 font-mono whitespace-nowrap">
                                 <div>{formatTaiwanDateTime(a.checked_out_at)}</div>
@@ -1529,6 +1870,14 @@ export default function DashboardPage() {
                                         ? `⚠️ 超距 ${formatDistanceText(a.checkout_distance_m)}`
                                         : '⚠️ 未授權定位'}
                                   </span>
+                                )}
+                                {isValidSignaturePath(a.checkout_signature_svg) && (
+                                  <div className="mt-1">
+                                    <SignaturePreviewSvg
+                                      pathData={a.checkout_signature_svg}
+                                      className="w-24 h-9"
+                                    />
+                                  </div>
                                 )}
                               </td>
                             </tr>

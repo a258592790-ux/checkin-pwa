@@ -8,7 +8,9 @@ import {
   normalizeLeaveFields,
   computeSha256Hex,
   buildAuditPayload,
-  calculateHaversineMeters
+  calculateHaversineMeters,
+  normalizeRosterList,
+  isValidSignaturePath
 } from './codes'
 
 const DEMO_DB_KEY = 'checkin_pwa_demo_db_v1'
@@ -302,6 +304,7 @@ export async function fetchOrganizerCourses(user) {
       ...c,
       checkin_fields: normalizeCheckinFields(c.checkin_fields),
       leave_fields: normalizeLeaveFields(c.leave_fields),
+      roster_list: normalizeRosterList(c.roster_list),
       attendanceCount: db.attendances.filter((a) => a.course_id === c.id).length,
       leaveCount: db.leave_requests.filter((l) => l.course_id === c.id).length,
       feedbackCount: db.daily_feedbacks.filter((f) => f.course_id === c.id).length
@@ -331,17 +334,31 @@ export async function fetchOrganizerCourses(user) {
     ...c,
     checkin_fields: normalizeCheckinFields(c.checkin_fields),
     leave_fields: normalizeLeaveFields(c.leave_fields),
+    roster_list: normalizeRosterList(c.roster_list),
     attendanceCount: attList.filter((a) => a.course_id === c.id).length,
     leaveCount: leaveList.filter((l) => l.course_id === c.id).length,
     feedbackCount: fbList.filter((f) => f.course_id === c.id).length
   }))
 }
 
-export async function createCourse(user, { name, leaveHourLimit = 6, checkinFields, leaveFields }) {
+export async function createCourse(
+  user,
+  {
+    name,
+    leaveHourLimit = 6,
+    checkinFields,
+    leaveFields,
+    signatureMode = 'off',
+    rosterMode = 'open',
+    rosterAllowWalkin = true,
+    rosterList = []
+  }
+) {
   const leaveCode = generateShortCode(6)
   const verifyCode = `VF${generateShortCode(6).toUpperCase()}`
   const safeCheckinFields = normalizeCheckinFields(checkinFields)
   const safeLeaveFields = normalizeLeaveFields(leaveFields)
+  const safeRosterList = normalizeRosterList(rosterList)
 
   if (isUsingDemoForOrganizer(user)) {
     const db = loadDemoDb()
@@ -355,6 +372,10 @@ export async function createCourse(user, { name, leaveHourLimit = 6, checkinFiel
       leave_hour_limit: Number(leaveHourLimit) || 6,
       checkin_fields: safeCheckinFields,
       leave_fields: safeLeaveFields,
+      signature_mode: signatureMode || 'off',
+      roster_mode: rosterMode || 'open',
+      roster_allow_walkin: Boolean(rosterAllowWalkin),
+      roster_list: safeRosterList,
       created_at: new Date().toISOString()
     }
     db.courses.unshift(newCourse)
@@ -372,7 +393,11 @@ export async function createCourse(user, { name, leaveHourLimit = 6, checkinFiel
       allow_leave: true,
       leave_hour_limit: Number(leaveHourLimit) || 6,
       checkin_fields: safeCheckinFields,
-      leave_fields: safeLeaveFields
+      leave_fields: safeLeaveFields,
+      signature_mode: signatureMode || 'off',
+      roster_mode: rosterMode || 'open',
+      roster_allow_walkin: Boolean(rosterAllowWalkin),
+      roster_list: safeRosterList
     })
     .select()
     .single()
@@ -383,10 +408,20 @@ export async function createCourse(user, { name, leaveHourLimit = 6, checkinFiel
 export async function updateCourseConfig(
   user,
   courseId,
-  { name, leaveHourLimit, checkinFields, leaveFields }
+  {
+    name,
+    leaveHourLimit,
+    checkinFields,
+    leaveFields,
+    signatureMode,
+    rosterMode,
+    rosterAllowWalkin,
+    rosterList
+  }
 ) {
   const safeCheckinFields = normalizeCheckinFields(checkinFields)
   const safeLeaveFields = normalizeLeaveFields(leaveFields)
+  const safeRosterList = rosterList !== undefined ? normalizeRosterList(rosterList) : undefined
   if (isUsingDemoForOrganizer(user)) {
     const db = loadDemoDb()
     const target = db.courses.find((c) => c.id === courseId && c.owner_id === user.id)
@@ -395,6 +430,10 @@ export async function updateCourseConfig(
     if (leaveHourLimit !== undefined) target.leave_hour_limit = Number(leaveHourLimit) || 6
     target.checkin_fields = safeCheckinFields
     target.leave_fields = safeLeaveFields
+    if (signatureMode !== undefined) target.signature_mode = signatureMode
+    if (rosterMode !== undefined) target.roster_mode = rosterMode
+    if (rosterAllowWalkin !== undefined) target.roster_allow_walkin = Boolean(rosterAllowWalkin)
+    if (safeRosterList !== undefined) target.roster_list = safeRosterList
     saveDemoDb(db)
     return target
   }
@@ -405,6 +444,10 @@ export async function updateCourseConfig(
   }
   if (name?.trim()) updates.name = name.trim()
   if (leaveHourLimit !== undefined) updates.leave_hour_limit = Number(leaveHourLimit) || 6
+  if (signatureMode !== undefined) updates.signature_mode = signatureMode
+  if (rosterMode !== undefined) updates.roster_mode = rosterMode
+  if (rosterAllowWalkin !== undefined) updates.roster_allow_walkin = Boolean(rosterAllowWalkin)
+  if (safeRosterList !== undefined) updates.roster_list = safeRosterList
 
   const { data, error } = await supabase
     .from('courses')
@@ -464,7 +507,10 @@ export async function createAttendanceSession(
     gpsMode = 'off',
     gpsLat = null,
     gpsLng = null,
-    gpsRadiusMeters = 200
+    gpsRadiusMeters = 200,
+    signatureMode = 'off',
+    rosterMode = 'open',
+    rosterAllowWalkin = true
   }
 ) {
   const shortCode = generateShortCode(6)
@@ -473,6 +519,9 @@ export async function createAttendanceSession(
   const safeLat = safeGpsMode !== 'off' ? Number(gpsLat) : null
   const safeLng = safeGpsMode !== 'off' ? Number(gpsLng) : null
   const safeRadius = Number(gpsRadiusMeters) || 200
+  const safeSigMode = signatureMode || 'off'
+  const safeRosterMode = rosterMode || 'open'
+  const safeAllowWalkin = Boolean(rosterAllowWalkin)
 
   if (isUsingDemoForOrganizer(user)) {
     const db = loadDemoDb()
@@ -484,6 +533,9 @@ export async function createAttendanceSession(
         targetCourse.gps_lng = safeLng
       }
       targetCourse.gps_radius_meters = safeRadius
+      targetCourse.signature_mode = safeSigMode
+      targetCourse.roster_mode = safeRosterMode
+      targetCourse.roster_allow_walkin = safeAllowWalkin
     }
     const session = {
       id: createUuid(),
@@ -497,6 +549,9 @@ export async function createAttendanceSession(
       gps_lat: safeLat,
       gps_lng: safeLng,
       gps_radius_meters: safeRadius,
+      signature_mode: safeSigMode,
+      roster_mode: safeRosterMode,
+      roster_allow_walkin: safeAllowWalkin,
       created_at: new Date().toISOString()
     }
     db.attendance_sessions.unshift(session)
@@ -504,10 +559,13 @@ export async function createAttendanceSession(
     return session
   }
 
-  // 同步記憶教室預設座標回課程主表，方便下次開課直接沿用
+  // 同步記憶教室座標、簽名與白名單設定回課程主表，方便下次開課直接沿用
   const coursePatch = {
     gps_mode: safeGpsMode,
-    gps_radius_meters: safeRadius
+    gps_radius_meters: safeRadius,
+    signature_mode: safeSigMode,
+    roster_mode: safeRosterMode,
+    roster_allow_walkin: safeAllowWalkin
   }
   if (safeLat !== null && safeLng !== null) {
     coursePatch.gps_lat = safeLat
@@ -527,7 +585,10 @@ export async function createAttendanceSession(
       gps_mode: safeGpsMode,
       gps_lat: safeLat,
       gps_lng: safeLng,
-      gps_radius_meters: safeRadius
+      gps_radius_meters: safeRadius,
+      signature_mode: safeSigMode,
+      roster_mode: safeRosterMode,
+      roster_allow_walkin: safeAllowWalkin
     })
     .select()
     .single()
@@ -769,9 +830,12 @@ export function subscribeCourseAttendances(user, courseId, sessionId, onUpdate) 
       onUpdate(list)
       return
     }
+    // 投影即時統計僅讀取輕量欄位（不載入向量簽名 SVG），節省流量與保持秒開
     const { data } = await supabase
       .from('attendances')
-      .select('*')
+      .select(
+        'id, course_id, session_id, attendance_date, student_name, checked_in_at, checked_out_at, is_walkin, created_at'
+      )
       .eq('course_id', courseId)
       .order('created_at', { ascending: false })
     const today = getTaiwanDateString()
@@ -860,6 +924,12 @@ export async function rpcGetSessionInfo(shortCode) {
         message: '本場次簽到已截止'
       }
     }
+    const sRosterMode = s.roster_mode || 'open'
+    const today = getTaiwanDateString()
+    const todayAtts =
+      sRosterMode === 'dropdown'
+        ? db.attendances.filter((a) => a.course_id === c.id && a.attendance_date === today)
+        : []
     return {
       valid: true,
       courseName: c.name,
@@ -869,7 +939,13 @@ export async function rpcGetSessionInfo(shortCode) {
       allowLeave: c.allow_leave,
       checkinFields: normalizeCheckinFields(c.checkin_fields),
       gpsMode: s.gps_mode || 'off',
-      gpsRadiusMeters: Number(s.gps_radius_meters) || 200
+      gpsRadiusMeters: Number(s.gps_radius_meters) || 200,
+      signatureMode: s.signature_mode || 'off',
+      rosterMode: sRosterMode,
+      rosterAllowWalkin: s.roster_allow_walkin !== false,
+      rosterList: sRosterMode === 'dropdown' ? normalizeRosterList(c.roster_list) : [],
+      checkedInNames: todayAtts.filter((a) => a.checked_in_at).map((a) => a.student_name),
+      checkedOutNames: todayAtts.filter((a) => a.checked_out_at).map((a) => a.student_name)
     }
   }
 
@@ -877,6 +953,7 @@ export async function rpcGetSessionInfo(shortCode) {
   if (error) throw error
   if (data?.valid) {
     data.checkinFields = normalizeCheckinFields(data.checkinFields)
+    data.rosterList = normalizeRosterList(data.rosterList)
   }
   return data
 }
@@ -889,7 +966,8 @@ export async function rpcSubmitAttendance({
   customData = {},
   action,
   lat = null,
-  lng = null
+  lng = null,
+  signatureSvg = ''
 }) {
   const demoSession = findDemoSession(shortCode)
   if (!isSupabaseConfigured || !supabase || demoSession) {
@@ -904,6 +982,38 @@ export async function rpcSubmitAttendance({
     if (action === '簽退' && s.action_type === 'checkin') {
       return { success: false, message: '本場次僅開放【簽到】！' }
     }
+
+    const course = db.courses.find((c) => c.id === s.course_id)
+    const rosterMode = s.roster_mode || 'open'
+    const rosterList = normalizeRosterList(course?.roster_list)
+    const cleanName = studentName.trim()
+    let isWalkin = false
+
+    if ((rosterMode === 'dropdown' || rosterMode === 'verify_only') && rosterList.length > 0) {
+      const inRoster = rosterList.some((p) => p.name.toLowerCase() === cleanName.toLowerCase())
+      if (!inRoster) {
+        if (s.roster_allow_walkin === false) {
+          return {
+            success: false,
+            message: '查無您的姓名於本課程名單中！請確認姓名是否與報名表一致，或洽現場助教將您加入名單。'
+          }
+        }
+        isWalkin = true
+      }
+    }
+
+    const cleanSig = String(signatureSvg || '').trim()
+    if (cleanSig.length > 30000) {
+      return { success: false, message: '電子簽名筆跡資料過長，請清除後重新簡潔書寫！' }
+    }
+    const sigMode = s.signature_mode || 'off'
+    const requireSig = sigMode === 'both' || (sigMode === 'checkin_only' && action === '簽到')
+    if (requireSig && !isValidSignaturePath(cleanSig)) {
+      return { success: false, message: '本場次需完成手寫電子簽名才能送出喔！' }
+    }
+    const sigHash = isValidSignaturePath(cleanSig)
+      ? (await computeSha256Hex(cleanSig)).slice(0, 8)
+      : ''
 
     let dist = null
     let gpsStatus = 'off'
@@ -939,8 +1049,15 @@ export async function rpcSubmitAttendance({
       }
     }
 
+    const auditNote = [
+      gpsNote,
+      isWalkin ? '臨時插班' : '',
+      sigHash ? `電子簽名#${sigHash}` : ''
+    ]
+      .filter(Boolean)
+      .join('・')
+
     const today = getTaiwanDateString()
-    const cleanName = studentName.trim()
     const cleanCompany = (companyName || '').trim()
     const cleanTitle = (jobTitle || '').trim()
 
@@ -960,7 +1077,7 @@ export async function rpcSubmitAttendance({
         studentName: cleanName,
         action: '簽到',
         recordSource: 'qr_scan',
-        manualReason: gpsNote,
+        manualReason: auditNote,
         operatorName: '學員本人掃碼',
         recordedAtIso: nowIso
       })
@@ -971,6 +1088,8 @@ export async function rpcSubmitAttendance({
         existing.checkin_hash = hash
         existing.checkin_distance_m = dist
         existing.checkin_gps_status = gpsStatus
+        existing.checkin_signature_svg = cleanSig
+        existing.is_walkin = Boolean(existing.is_walkin || isWalkin)
         existing.session_id = s.id
         if (cleanCompany) existing.company_name = cleanCompany
         if (cleanTitle) existing.job_title = cleanTitle
@@ -993,6 +1112,9 @@ export async function rpcSubmitAttendance({
           checkin_gps_status: gpsStatus,
           checkout_distance_m: null,
           checkout_gps_status: 'off',
+          checkin_signature_svg: cleanSig,
+          checkout_signature_svg: '',
+          is_walkin: isWalkin,
           manual_reason: '',
           manual_by: '',
           checkin_hash: hash,
@@ -1006,7 +1128,9 @@ export async function rpcSubmitAttendance({
         message: `${cleanName} 簽到成功！`,
         auditHash: hash,
         distanceMeters: dist,
-        gpsStatus
+        gpsStatus,
+        isWalkin,
+        hasSignature: isValidSignaturePath(cleanSig)
       }
     }
 
@@ -1020,7 +1144,7 @@ export async function rpcSubmitAttendance({
         studentName: cleanName,
         action: '簽退',
         recordSource: 'qr_scan',
-        manualReason: gpsNote,
+        manualReason: auditNote,
         operatorName: '學員本人掃碼',
         recordedAtIso: nowIso
       })
@@ -1031,6 +1155,8 @@ export async function rpcSubmitAttendance({
         existing.checkout_hash = hash
         existing.checkout_distance_m = dist
         existing.checkout_gps_status = gpsStatus
+        existing.checkout_signature_svg = cleanSig
+        existing.is_walkin = Boolean(existing.is_walkin || isWalkin)
         existing.session_id = s.id
         if (cleanCompany) existing.company_name = cleanCompany
         if (cleanTitle) existing.job_title = cleanTitle
@@ -1053,6 +1179,9 @@ export async function rpcSubmitAttendance({
           checkin_gps_status: 'off',
           checkout_distance_m: dist,
           checkout_gps_status: gpsStatus,
+          checkin_signature_svg: '',
+          checkout_signature_svg: cleanSig,
+          is_walkin: isWalkin,
           manual_reason: '',
           manual_by: '',
           checkin_hash: '',
@@ -1066,14 +1195,16 @@ export async function rpcSubmitAttendance({
         message: `${cleanName} 簽退成功！`,
         auditHash: hash,
         distanceMeters: dist,
-        gpsStatus
+        gpsStatus,
+        isWalkin,
+        hasSignature: isValidSignaturePath(cleanSig)
       }
     }
 
     return { success: false, message: '不支援的操作類型' }
   }
 
-  const { data, error } = await supabase.rpc('submit_attendance_gps', {
+  const { data, error } = await supabase.rpc('submit_attendance_full', {
     p_short_code: shortCode,
     p_student_name: studentName,
     p_company_name: companyName || '',
@@ -1081,7 +1212,8 @@ export async function rpcSubmitAttendance({
     p_action: action,
     p_custom_data: customData || {},
     p_lat: lat !== null && lat !== undefined ? Number(lat) : null,
-    p_lng: lng !== null && lng !== undefined ? Number(lng) : null
+    p_lng: lng !== null && lng !== undefined ? Number(lng) : null,
+    p_signature_svg: String(signatureSvg || '').trim()
   })
   if (error) throw error
   return data

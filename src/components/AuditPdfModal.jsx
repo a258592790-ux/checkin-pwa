@@ -4,8 +4,11 @@ import {
   buildAppUrl,
   formatTaiwanDateTime,
   normalizeCheckinFields,
-  formatDistanceText
+  formatDistanceText,
+  normalizeRosterList,
+  isValidSignaturePath
 } from '../lib/codes'
+import { SignaturePreviewSvg } from './SignaturePad'
 
 function renderPdfGpsTag(gpsStatus, distanceMeters) {
   if (!gpsStatus || gpsStatus === 'off') return null
@@ -56,6 +59,7 @@ export default function AuditPdfModal({
 }) {
   const [dateFilter, setDateFilter] = useState('ALL')
   const fields = normalizeCheckinFields(course.checkin_fields)
+  const rosterList = useMemo(() => normalizeRosterList(course.roster_list), [course.roster_list])
   const verifyUrl = buildAppUrl(`/verify/${course.verify_code}`)
 
   const availableDates = useMemo(() => {
@@ -237,7 +241,12 @@ export default function AuditPdfModal({
                               f.isPrimary ? 'font-bold' : ''
                             }`}
                           >
-                            {readAttCell(att, f)}
+                            <span>{readAttCell(att, f)}</span>
+                            {f.isPrimary && att.is_walkin && (
+                              <span className="ml-1 px-1 py-0.2 rounded text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-400">
+                                臨時插班
+                              </span>
+                            )}
                           </td>
                         ))}
                         <td className="border border-slate-400 py-1.5 px-2 font-mono whitespace-nowrap">
@@ -254,6 +263,14 @@ export default function AuditPdfModal({
                                 {isManualIn ? '人工補登' : '本人掃碼'}
                               </span>
                               {renderPdfGpsTag(att.checkin_gps_status, att.checkin_distance_m)}
+                              {isValidSignaturePath(att.checkin_signature_svg) && (
+                                <div className="mt-1">
+                                  <SignaturePreviewSvg
+                                    pathData={att.checkin_signature_svg}
+                                    className="w-24 h-8"
+                                  />
+                                </div>
+                              )}
                             </div>
                           ) : (
                             '-'
@@ -273,6 +290,14 @@ export default function AuditPdfModal({
                                 {isManualOut ? '人工補登' : '本人掃碼'}
                               </span>
                               {renderPdfGpsTag(att.checkout_gps_status, att.checkout_distance_m)}
+                              {isValidSignaturePath(att.checkout_signature_svg) && (
+                                <div className="mt-1">
+                                  <SignaturePreviewSvg
+                                    pathData={att.checkout_signature_svg}
+                                    className="w-24 h-8"
+                                  />
+                                </div>
+                              )}
                             </div>
                           ) : (
                             '-'
@@ -296,6 +321,42 @@ export default function AuditPdfModal({
                 )}
               </tbody>
             </table>
+
+            {/* 若課程有建立白名單，自動於核銷清冊附註「應到／實到／缺席名單」 */}
+            {rosterList.length > 0 && (() => {
+              const targetDate =
+                dateFilter !== 'ALL'
+                  ? dateFilter
+                  : availableDates[availableDates.length - 1] || ''
+              const signedSet = new Set(
+                attendances
+                  .filter((a) => (!targetDate || a.attendance_date === targetDate) && a.checked_in_at)
+                  .map((a) => (a.student_name || '').trim().toLowerCase())
+              )
+              const absentPeople = rosterList.filter((p) => !signedSet.has(p.name.toLowerCase()))
+              const presentCount = rosterList.length - absentPeople.length
+              return (
+                <div className="mt-3 p-3 rounded-lg border border-slate-300 bg-slate-50/80 text-[10px] space-y-1">
+                  <div className="font-extrabold text-slate-800">
+                    👥 預建白名單出勤統計{targetDate ? `（統計日期：${targetDate}）` : ''}：應到{' '}
+                    {rosterList.length} 人 ／ 實到 {presentCount} 人 ／ 未簽到（缺席）{' '}
+                    {absentPeople.length} 人
+                  </div>
+                  {absentPeople.length > 0 ? (
+                    <div className="text-slate-600 leading-relaxed">
+                      <strong>未簽到名單：</strong>
+                      {absentPeople
+                        .map((p) => (p.company ? `${p.name}(${p.company})` : p.name))
+                        .join('、')}
+                    </div>
+                  ) : (
+                    <div className="text-emerald-700 font-semibold">
+                      全員到齊（名單內學員均已完成簽到）。
+                    </div>
+                  )}
+                </div>
+              )
+            })()}
           </div>
 
           {/* 若有請假紀錄一併附錄於核銷單 */}

@@ -11,8 +11,11 @@ import {
   formatTaiwanDateTime,
   PROFILE_CACHE_KEY,
   normalizeCheckinFields,
-  formatDistanceText
+  formatDistanceText,
+  normalizeRosterList,
+  isValidSignaturePath
 } from '../lib/codes'
+import SignaturePad, { SignaturePreviewSvg } from '../components/SignaturePad'
 
 function requestCheckInGpsPosition() {
   return new Promise((resolve) => {
@@ -50,6 +53,9 @@ export default function CheckInPage() {
   const [action, setAction] = useState('簽到')
   const [submitting, setSubmitting] = useState(false)
   const [locatingGps, setLocatingGps] = useState(false)
+  const [signatureSvg, setSignatureSvg] = useState('')
+  const [rosterSearch, setRosterSearch] = useState('')
+  const [useWalkinInput, setUseWalkinInput] = useState(false)
   const [receipt, setReceipt] = useState(null)
 
   // 載入本場次已完成的電子憑證
@@ -182,6 +188,38 @@ export default function CheckInPage() {
   }
 
   const fields = normalizeCheckinFields(sessionInfo?.checkinFields)
+  const rosterList = normalizeRosterList(sessionInfo?.rosterList)
+  const isDropdownRoster = sessionInfo?.rosterMode === 'dropdown' && rosterList.length > 0
+  const isVerifyOnlyRoster = sessionInfo?.rosterMode === 'verify_only'
+  const requireSignature =
+    sessionInfo?.signatureMode === 'both' ||
+    (sessionInfo?.signatureMode === 'checkin_only' && action === '簽到')
+
+  const signedNamesForAction =
+    action === '簽退' ? sessionInfo?.checkedOutNames || [] : sessionInfo?.checkedInNames || []
+  const signedSetForAction = new Set(signedNamesForAction.map((n) => String(n).trim().toLowerCase()))
+
+  const primaryField = fields.find((f) => f.isPrimary) || fields[0]
+  const currentPrimaryName = primaryField ? String(formValues[primaryField.id] ?? '').trim() : ''
+
+  const handleSelectRosterPerson = (person) => {
+    setFormValues((prev) => {
+      const next = { ...prev }
+      fields.forEach((f) => {
+        if (f.isPrimary) {
+          next[f.id] = person.name
+        } else if (
+          person.company &&
+          (f.id === 'field_company' || f.label.includes('公司') || f.label.includes('單位'))
+        ) {
+          next[f.id] = person.company
+        } else if (person.title && (f.id === 'field_title' || f.label.includes('職稱'))) {
+          next[f.id] = person.title
+        }
+      })
+      return next
+    })
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -197,7 +235,13 @@ export default function CheckInPage() {
     for (const f of fields) {
       const val = String(formValues[f.id] ?? '').trim()
       if ((f.isPrimary || f.required) && !val) {
-        Swal.fire({ icon: 'warning', title: `請填寫「${f.label}」` })
+        Swal.fire({
+          icon: 'warning',
+          title:
+            f.isPrimary && isDropdownRoster && !useWalkinInput
+              ? `請先由名單點選您的「${f.label}」`
+              : `請填寫「${f.label}」`
+        })
         return
       }
       if (f.isPrimary) {
@@ -213,6 +257,16 @@ export default function CheckInPage() {
         }
       }
       receiptEntries.push({ label: f.label, value: val || '-' })
+    }
+
+    if (requireSignature && !isValidSignaturePath(signatureSvg)) {
+      Swal.fire({
+        icon: 'warning',
+        title: '請先完成手寫電子簽名',
+        text: '本場次需要學員於下方簽名框親筆簽名後才能送出。',
+        confirmButtonColor: '#4f46e5'
+      })
+      return
     }
 
     setSubmitting(true)
@@ -236,7 +290,8 @@ export default function CheckInPage() {
         customData,
         action,
         lat,
-        lng
+        lng,
+        signatureSvg: requireSignature ? signatureSvg : ''
       })
 
       if (!res?.success) {
@@ -271,6 +326,21 @@ export default function CheckInPage() {
         // ignore
       }
 
+      // 同步更新本頁已簽名單（避免同裝置幫隔壁填寫時重選）
+      setSessionInfo((prev) => {
+        if (!prev) return prev
+        if (action === '簽退') {
+          return {
+            ...prev,
+            checkedOutNames: [...(prev.checkedOutNames || []), primaryValue]
+          }
+        }
+        return {
+          ...prev,
+          checkedInNames: [...(prev.checkedInNames || []), primaryValue]
+        }
+      })
+
       const newReceipt = {
         courseName: sessionInfo.courseName,
         studentName: primaryValue,
@@ -279,10 +349,13 @@ export default function CheckInPage() {
         auditHash: res.auditHash || '',
         gpsStatus: res.gpsStatus || 'off',
         distanceMeters: res.distanceMeters ?? null,
+        isWalkin: Boolean(res.isWalkin),
+        signatureSvg: requireSignature ? signatureSvg : '',
         completedAt: new Date().toISOString()
       }
       localStorage.setItem(`checkin_receipt_${shortCode}`, JSON.stringify(newReceipt))
       setReceipt(newReceipt)
+      setSignatureSvg('')
 
       if (action === '簽退') {
         await promptDailyFeedback(primaryValue)
@@ -397,6 +470,25 @@ export default function CheckInPage() {
                     </span>
                   </div>
                 )}
+                {receipt.isWalkin && (
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-400">名單身分別</span>
+                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold text-[11px]">
+                      臨時插班／代理出席
+                    </span>
+                  </div>
+                )}
+                {isValidSignaturePath(receipt.signatureSvg) && (
+                  <div className="pt-1.5 border-t border-slate-200/70">
+                    <span className="block text-[10px] text-slate-400 mb-1">
+                      本次親筆電子簽名存證：
+                    </span>
+                    <SignaturePreviewSvg
+                      pathData={receipt.signatureSvg}
+                      className="w-full max-w-[220px] h-14"
+                    />
+                  </div>
+                )}
                 {receipt.auditHash && (
                   <div className="pt-1.5 border-t border-slate-200/70">
                     <span className="block text-[10px] text-slate-400">SHA-256 防竄改數位指紋憑證：</span>
@@ -455,7 +547,10 @@ export default function CheckInPage() {
                       <button
                         key={act}
                         type="button"
-                        onClick={() => setAction(act)}
+                        onClick={() => {
+                          setAction(act)
+                          setSignatureSvg('')
+                        }}
                         className={`py-2.5 rounded-xl text-xs font-extrabold transition ${
                           action === act
                             ? 'bg-white text-indigo-700 shadow-sm'
@@ -503,53 +598,195 @@ export default function CheckInPage() {
                 </div>
               )}
 
-              {/* 依主辦方設定動態渲染每個欄位 */}
-              {fields.map((field) => (
-                <div key={field.id}>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">
-                    {field.label}{' '}
-                    {field.isPrimary || field.required ? (
-                      <span className="text-rose-500">*</span>
-                    ) : (
-                      <span className="text-slate-400 font-normal">（選填）</span>
-                    )}
-                  </label>
+              {isVerifyOnlyRoster && (
+                <div className="p-3 rounded-xl border border-emerald-200 bg-emerald-50/80 text-emerald-900 text-xs flex items-start gap-2 leading-relaxed">
+                  <span className="material-symbols-rounded text-[18px] shrink-0 mt-0.5">
+                    verified_user
+                  </span>
+                  <div>
+                    <strong>白名單隱私核對模式：</strong>為保護學員個資不公開名單，請直接輸入您報名時填寫的真實姓名進行核對。
+                  </div>
+                </div>
+              )}
 
-                  {field.type === 'select' ? (
-                    <select
-                      required={Boolean(field.required)}
-                      value={formValues[field.id] ?? ''}
-                      onChange={(e) =>
-                        setFormValues((prev) => ({ ...prev, [field.id]: e.target.value }))
-                      }
-                      className="w-full px-3.5 py-3 rounded-xl border border-slate-300 bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none text-sm"
-                    >
-                      {!field.required && <option value="">-- 請選擇（選填）--</option>}
-                      {(field.options || []).map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <div className="relative">
-                      <span className="material-symbols-rounded text-slate-400 text-[19px] absolute left-3.5 top-1/2 -translate-y-1/2">
-                        {field.isPrimary ? 'person' : 'edit_note'}
-                      </span>
-                      <input
-                        type="text"
-                        required={Boolean(field.isPrimary || field.required)}
+              {/* 依主辦方設定動態渲染每個欄位 */}
+              {fields.map((field) => {
+                // 小班白名單下拉點選模式（僅套用於主識別欄位，且未切換臨時插班時）
+                if (field.isPrimary && isDropdownRoster && !useWalkinInput) {
+                  const kw = rosterSearch.trim().toLowerCase()
+                  const filteredRoster = kw
+                    ? rosterList.filter(
+                        (p) =>
+                          p.name.toLowerCase().includes(kw) ||
+                          (p.company || '').toLowerCase().includes(kw)
+                      )
+                    : rosterList
+                  return (
+                    <div key={field.id} className="space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block text-xs font-bold text-slate-700">
+                          {field.label}（請從課程名單點選） <span className="text-rose-500">*</span>
+                        </label>
+                        {sessionInfo.rosterAllowWalkin && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setUseWalkinInput(true)
+                              setFormValues((prev) => ({ ...prev, [field.id]: '' }))
+                            }}
+                            className="text-[11px] font-bold text-amber-700 hover:text-amber-900 underline"
+                          >
+                            不在名單？改填臨時插班
+                          </button>
+                        )}
+                      </div>
+
+                      {/* 快速關鍵字搜尋框 */}
+                      <div className="relative">
+                        <span className="material-symbols-rounded text-slate-400 text-[18px] absolute left-3 top-1/2 -translate-y-1/2">
+                          search
+                        </span>
+                        <input
+                          type="text"
+                          value={rosterSearch}
+                          onChange={(e) => setRosterSearch(e.target.value)}
+                          placeholder={`輸入關鍵字快速尋找（共 ${rosterList.length} 人）...`}
+                          className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-300 bg-slate-50/70 focus:bg-white focus:border-indigo-500 outline-none text-xs"
+                        />
+                      </div>
+
+                      {/* 可點選學員名單卡片列表（自動標註已簽到防誤點） */}
+                      <div className="max-h-48 overflow-y-auto rounded-2xl border border-slate-200 bg-slate-50/60 p-1.5 space-y-1">
+                        {filteredRoster.length === 0 ? (
+                          <div className="py-5 text-center text-xs text-slate-400">
+                            查無符合「{rosterSearch}」的學員姓名
+                          </div>
+                        ) : (
+                          filteredRoster.map((person, idx) => {
+                            const isSelected =
+                              currentPrimaryName.toLowerCase() === person.name.toLowerCase()
+                            const alreadySigned = signedSetForAction.has(person.name.toLowerCase())
+                            return (
+                              <button
+                                key={`${person.name}-${idx}`}
+                                type="button"
+                                onClick={() => handleSelectRosterPerson(person)}
+                                className={`w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-2 transition ${
+                                  isSelected
+                                    ? 'bg-indigo-600 text-white shadow-sm'
+                                    : alreadySigned
+                                      ? 'bg-slate-100/90 text-slate-400 hover:bg-slate-200/70'
+                                      : 'bg-white text-slate-800 hover:bg-indigo-50 border border-slate-200/70'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-sm font-extrabold truncate">
+                                    {person.name}
+                                  </div>
+                                  {(person.company || person.title) && (
+                                    <div
+                                      className={`text-[10px] truncate ${
+                                        isSelected ? 'text-indigo-100' : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {[person.company, person.title].filter(Boolean).join('・')}
+                                    </div>
+                                  )}
+                                </div>
+                                {alreadySigned ? (
+                                  <span
+                                    className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      isSelected
+                                        ? 'bg-white/20 text-white'
+                                        : 'bg-emerald-100 text-emerald-700'
+                                    }`}
+                                  >
+                                    ✓ 已{action}
+                                  </span>
+                                ) : isSelected ? (
+                                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-bold">
+                                    已選取
+                                  </span>
+                                ) : null}
+                              </button>
+                            )
+                          })
+                        )}
+                      </div>
+                    </div>
+                  )
+                }
+
+                return (
+                  <div key={field.id}>
+                    <div className="flex items-center justify-between gap-2 mb-1">
+                      <label className="block text-xs font-bold text-slate-700">
+                        {field.label}{' '}
+                        {field.isPrimary || field.required ? (
+                          <span className="text-rose-500">*</span>
+                        ) : (
+                          <span className="text-slate-400 font-normal">（選填）</span>
+                        )}
+                      </label>
+                      {field.isPrimary && isDropdownRoster && useWalkinInput && (
+                        <button
+                          type="button"
+                          onClick={() => setUseWalkinInput(false)}
+                          className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 underline"
+                        >
+                          ← 返回名單點選
+                        </button>
+                      )}
+                    </div>
+
+                    {field.type === 'select' ? (
+                      <select
+                        required={Boolean(field.required)}
                         value={formValues[field.id] ?? ''}
                         onChange={(e) =>
                           setFormValues((prev) => ({ ...prev, [field.id]: e.target.value }))
                         }
-                        placeholder={field.placeholder || `請輸入${field.label}`}
-                        className="w-full pl-10 pr-3.5 py-3 rounded-xl border border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none text-sm"
-                      />
-                    </div>
-                  )}
+                        className="w-full px-3.5 py-3 rounded-xl border border-slate-300 bg-white focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none text-sm"
+                      >
+                        {!field.required && <option value="">-- 請選擇（選填）--</option>}
+                        {(field.options || []).map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="relative">
+                        <span className="material-symbols-rounded text-slate-400 text-[19px] absolute left-3.5 top-1/2 -translate-y-1/2">
+                          {field.isPrimary ? 'person' : 'edit_note'}
+                        </span>
+                        <input
+                          type="text"
+                          required={Boolean(field.isPrimary || field.required)}
+                          value={formValues[field.id] ?? ''}
+                          onChange={(e) =>
+                            setFormValues((prev) => ({ ...prev, [field.id]: e.target.value }))
+                          }
+                          placeholder={field.placeholder || `請輸入${field.label}`}
+                          className="w-full pl-10 pr-3.5 py-3 rounded-xl border border-slate-300 focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 outline-none text-sm"
+                        />
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+
+              {/* 選配：輕量級 SVG 向量手寫電子簽名板 */}
+              {requireSignature && (
+                <div className="pt-1">
+                  <SignaturePad
+                    value={signatureSvg}
+                    onChange={setSignatureSvg}
+                    required={true}
+                    label={`${action}親筆電子簽名`}
+                  />
                 </div>
-              ))}
+              )}
 
               <button
                 type="submit"
@@ -566,7 +803,11 @@ export default function CheckInPage() {
                 ) : (
                   <>
                     <span className="material-symbols-rounded text-[19px]">send</span>
-                    <span>確認送出{action}</span>
+                    <span>
+                      {isDropdownRoster && currentPrimaryName
+                        ? `確認以【${currentPrimaryName}】身分${action}`
+                        : `確認送出${action}`}
+                    </span>
                   </>
                 )}
               </button>

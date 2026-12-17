@@ -4,7 +4,9 @@ import {
   getTaiwanDateString,
   normalizeCheckinFields,
   normalizeLeaveFields,
-  formatGpsSummary
+  formatGpsSummary,
+  formatSignatureSummary,
+  normalizeRosterList
 } from './codes'
 
 function extractAttendanceFieldValue(att, field) {
@@ -85,6 +87,7 @@ export function exportCourseToExcel(
           checkinFields.forEach((f) => {
             row[f.label] = extractAttendanceFieldValue(item, f) || '-'
           })
+          row['身分別'] = item.is_walkin ? '臨時插班' : '正取／一般'
           row['簽到時間'] = formatTaiwanDateTime(item.checked_in_at)
           row['簽到方式'] = item.checked_in_at
             ? item.checkin_source === 'manual'
@@ -92,6 +95,7 @@ export function exportCourseToExcel(
               : '本人掃碼'
             : '-'
           row['簽到GPS檢核'] = formatGpsSummary(item.checkin_gps_status, item.checkin_distance_m) || '-'
+          row['簽到電子簽名'] = formatSignatureSummary(item.checkin_signature_svg)
           row['簽退時間'] = formatTaiwanDateTime(item.checked_out_at)
           row['簽退方式'] = item.checked_out_at
             ? item.checkout_source === 'manual'
@@ -99,6 +103,7 @@ export function exportCourseToExcel(
               : '本人掃碼'
             : '-'
           row['簽退GPS檢核'] = formatGpsSummary(item.checkout_gps_status, item.checkout_distance_m) || '-'
+          row['簽退電子簽名'] = formatSignatureSummary(item.checkout_signature_svg)
           row['人工補登原因'] = item.manual_reason || '-'
           row['防偽指紋碼(前12碼)'] = (item.checkout_hash || item.checkin_hash || '').slice(0, 12) || '-'
           return row
@@ -164,11 +169,14 @@ export function exportCourseToExcel(
     { wch: 6 },
     { wch: 13 },
     ...checkinFields.map((f) => ({ wch: f.isPrimary ? 16 : 20 })),
+    { wch: 12 },
     { wch: 22 },
     { wch: 12 },
     { wch: 18 },
+    { wch: 18 },
     { wch: 22 },
     { wch: 12 },
+    { wch: 18 },
     { wch: 18 },
     { wch: 24 },
     { wch: 18 }
@@ -201,6 +209,47 @@ export function exportCourseToExcel(
   XLSX.utils.book_append_sheet(wb, wsLeave, '請假紀錄')
   XLSX.utils.book_append_sheet(wb, wsFeedback, '每日回饋')
   XLSX.utils.book_append_sheet(wb, wsAudit, '防竄改稽核軌跡')
+
+  // 若課程有設定白名單，自動附加第 5 分頁：白名單出缺席統計
+  const rosterList = normalizeRosterList(
+    typeof courseOrName === 'object' ? courseOrName.roster_list : []
+  )
+  if (rosterList.length > 0) {
+    const uniqueDates = Array.from(new Set(attendances.map((a) => a.attendance_date))).sort()
+    const latestDate = uniqueDates[uniqueDates.length - 1] || ''
+    const rosterRows = rosterList.map((person, idx) => {
+      const personAtts = attendances.filter(
+        (a) => (a.student_name || '').trim().toLowerCase() === person.name.toLowerCase()
+      )
+      const latestAtt = latestDate
+        ? personAtts.find((a) => a.attendance_date === latestDate && a.checked_in_at)
+        : personAtts.find((a) => a.checked_in_at)
+      return {
+        '序號': idx + 1,
+        '白名單姓名': person.name,
+        '單位／公司': person.company || '-',
+        '職稱': person.title || '-',
+        '累計簽到天數': personAtts.filter((a) => a.checked_in_at).length,
+        '最近上課日狀態': latestDate
+          ? latestAtt
+            ? `已簽到 (${latestDate})`
+            : `缺席／未簽到 (${latestDate})`
+          : personAtts.length > 0
+            ? '已簽到'
+            : '尚未簽到'
+      }
+    })
+    const wsRoster = XLSX.utils.json_to_sheet(rosterRows)
+    wsRoster['!cols'] = [
+      { wch: 6 },
+      { wch: 16 },
+      { wch: 22 },
+      { wch: 14 },
+      { wch: 14 },
+      { wch: 24 }
+    ]
+    XLSX.utils.book_append_sheet(wb, wsRoster, '白名單出缺席統計')
+  }
 
   const safeCourseName = courseName.replace(/[\\/:*?"<>|]/g, '_')
   const fileName = `${safeCourseName}_出勤請假回饋總表_${getTaiwanDateString()}.xlsx`
