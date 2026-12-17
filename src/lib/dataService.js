@@ -293,6 +293,7 @@ function isUsingDemoForOrganizer(user) {
 // ==========================================
 
 export async function fetchOrganizerCourses(user) {
+  const nowMs = Date.now()
   if (isUsingDemoForOrganizer(user)) {
     await ensureDemoSeedAttendance()
     const db = loadDemoDb()
@@ -300,15 +301,27 @@ export async function fetchOrganizerCourses(user) {
       .filter((c) => c.owner_id === user.id)
       .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
 
-    return courses.map((c) => ({
-      ...c,
-      checkin_fields: normalizeCheckinFields(c.checkin_fields),
-      leave_fields: normalizeLeaveFields(c.leave_fields),
-      roster_list: normalizeRosterList(c.roster_list),
-      attendanceCount: db.attendances.filter((a) => a.course_id === c.id).length,
-      leaveCount: db.leave_requests.filter((l) => l.course_id === c.id).length,
-      feedbackCount: db.daily_feedbacks.filter((f) => f.course_id === c.id).length
-    }))
+    return courses.map((c) => {
+      const activeSessions = db.attendance_sessions
+        .filter(
+          (s) =>
+            s.course_id === c.id &&
+            s.is_active &&
+            new Date(s.expires_at).getTime() > nowMs
+        )
+        .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+      return {
+        ...c,
+        checkin_fields: normalizeCheckinFields(c.checkin_fields),
+        leave_fields: normalizeLeaveFields(c.leave_fields),
+        roster_list: normalizeRosterList(c.roster_list),
+        activeSessions,
+        activeSession: activeSessions[0] || null,
+        attendanceCount: db.attendances.filter((a) => a.course_id === c.id).length,
+        leaveCount: db.leave_requests.filter((l) => l.course_id === c.id).length,
+        feedbackCount: db.daily_feedbacks.filter((f) => f.course_id === c.id).length
+      }
+    })
   }
 
   const { data: courses, error } = await supabase
@@ -320,25 +333,39 @@ export async function fetchOrganizerCourses(user) {
   const courseIds = courses.map((c) => c.id)
   if (courseIds.length === 0) return []
 
-  const [attRes, leaveRes, fbRes] = await Promise.all([
+  const nowIso = new Date(nowMs).toISOString()
+  const [attRes, leaveRes, fbRes, sessionRes] = await Promise.all([
     supabase.from('attendances').select('id, course_id').in('course_id', courseIds),
     supabase.from('leave_requests').select('id, course_id').in('course_id', courseIds),
-    supabase.from('daily_feedbacks').select('id, course_id').in('course_id', courseIds)
+    supabase.from('daily_feedbacks').select('id, course_id').in('course_id', courseIds),
+    supabase
+      .from('attendance_sessions')
+      .select('*')
+      .in('course_id', courseIds)
+      .eq('is_active', true)
+      .gt('expires_at', nowIso)
+      .order('created_at', { ascending: false })
   ])
 
   const attList = attRes.data || []
   const leaveList = leaveRes.data || []
   const fbList = fbRes.data || []
+  const activeSessionList = sessionRes.data || []
 
-  return courses.map((c) => ({
-    ...c,
-    checkin_fields: normalizeCheckinFields(c.checkin_fields),
-    leave_fields: normalizeLeaveFields(c.leave_fields),
-    roster_list: normalizeRosterList(c.roster_list),
-    attendanceCount: attList.filter((a) => a.course_id === c.id).length,
-    leaveCount: leaveList.filter((l) => l.course_id === c.id).length,
-    feedbackCount: fbList.filter((f) => f.course_id === c.id).length
-  }))
+  return courses.map((c) => {
+    const activeSessions = activeSessionList.filter((s) => s.course_id === c.id)
+    return {
+      ...c,
+      checkin_fields: normalizeCheckinFields(c.checkin_fields),
+      leave_fields: normalizeLeaveFields(c.leave_fields),
+      roster_list: normalizeRosterList(c.roster_list),
+      activeSessions,
+      activeSession: activeSessions[0] || null,
+      attendanceCount: attList.filter((a) => a.course_id === c.id).length,
+      leaveCount: leaveList.filter((l) => l.course_id === c.id).length,
+      feedbackCount: fbList.filter((f) => f.course_id === c.id).length
+    }
+  })
 }
 
 export async function createCourse(

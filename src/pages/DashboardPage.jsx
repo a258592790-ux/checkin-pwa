@@ -136,10 +136,11 @@ export default function DashboardPage() {
   const [sessionRosterMode, setSessionRosterMode] = useState('open') // 'open' | 'dropdown' | 'verify_only'
   const [sessionRosterAllowWalkin, setSessionRosterAllowWalkin] = useState(true)
 
-  // 投影幕進行中場次視窗
+  // 投影幕進行中場次視窗 & 卡片即時倒數時鐘
   const [activeModal, setActiveModal] = useState(null)
   const [secondsLeft, setSecondsLeft] = useState(0)
   const [liveAttendances, setLiveAttendances] = useState([])
+  const [nowTick, setNowTick] = useState(() => Date.now())
 
   // 檢視課程紀錄視窗
   const [recordsModal, setRecordsModal] = useState(null)
@@ -186,6 +187,16 @@ export default function DashboardPage() {
     const timer = setInterval(tick, 1000)
     return () => clearInterval(timer)
   }, [activeModal])
+
+  // 後台卡片進行中場次即時倒數（縮小投影視窗或重整頁面後仍可隨時控制）
+  useEffect(() => {
+    const hasAnyActive = courses.some((c) => (c.activeSessions || []).length > 0)
+    if (!hasAnyActive) return
+    const timer = setInterval(() => {
+      setNowTick(Date.now())
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [courses])
 
   // 投影幕 Realtime 即時簽到人數訂閱
   useEffect(() => {
@@ -465,19 +476,24 @@ export default function DashboardPage() {
     }
   }
 
-  const handleExtendSession = async () => {
-    if (!activeModal?.session) return
+  const handleExtendSession = async (targetSession = null) => {
+    const session = targetSession && targetSession.id ? targetSession : activeModal?.session
+    if (!session) return
     try {
       const nextExpiresAt = await extendAttendanceSession(
         user,
-        activeModal.session.id,
-        activeModal.session.expires_at,
+        session.id,
+        session.expires_at,
         5
       )
-      setActiveModal((prev) => ({
-        ...prev,
-        session: { ...prev.session, expires_at: nextExpiresAt, is_active: true }
-      }))
+      if (activeModal?.session?.id === session.id) {
+        setActiveModal((prev) => ({
+          ...prev,
+          session: { ...prev.session, expires_at: nextExpiresAt, is_active: true }
+        }))
+      }
+      setNowTick(Date.now())
+      await loadDashboard(user)
       Swal.fire({
         toast: true,
         position: 'top-end',
@@ -491,8 +507,9 @@ export default function DashboardPage() {
     }
   }
 
-  const handleCloseSessionEarly = async () => {
-    if (!activeModal?.session) return
+  const handleCloseSessionEarly = async (targetSession = null) => {
+    const session = targetSession && targetSession.id ? targetSession : activeModal?.session
+    if (!session) return
     const res = await Swal.fire({
       icon: 'question',
       title: '確定提前結束本場次點名？',
@@ -504,12 +521,22 @@ export default function DashboardPage() {
     })
     if (!res.isConfirmed) return
     try {
-      await closeAttendanceSession(user, activeModal.session.id)
-      setActiveModal((prev) => ({
-        ...prev,
-        session: { ...prev.session, is_active: false }
-      }))
+      await closeAttendanceSession(user, session.id)
+      if (activeModal?.session?.id === session.id) {
+        setActiveModal((prev) => ({
+          ...prev,
+          session: { ...prev.session, is_active: false }
+        }))
+      }
       await loadDashboard(user)
+      Swal.fire({
+        toast: true,
+        position: 'top-end',
+        icon: 'success',
+        title: '已提前截止本場次點名！',
+        showConfirmButton: false,
+        timer: 1800
+      })
     } catch (err) {
       Swal.fire({ icon: 'error', title: '關閉失敗', text: err.message })
     }
@@ -943,6 +970,70 @@ export default function DashboardPage() {
                           </a>
                         </div>
                       </div>
+                      {/* 若本課程有「進行中」的限時點名場次，顯示可隨時重開 QR、延長與提前關閉的控制條 */}
+                      {(() => {
+                        const liveSessions = (course.activeSessions || []).filter(
+                          (s) => s.is_active && new Date(s.expires_at).getTime() > nowTick
+                        )
+                        if (liveSessions.length === 0) return null
+                        return (
+                          <div className="mt-3 space-y-2">
+                            {liveSessions.map((sess) => {
+                              const remainSec = Math.max(
+                                0,
+                                Math.floor((new Date(sess.expires_at).getTime() - nowTick) / 1000)
+                              )
+                              return (
+                                <div
+                                  key={sess.id}
+                                  className="p-3 rounded-xl bg-emerald-50/95 border-2 border-emerald-400/80 shadow-sm space-y-2"
+                                >
+                                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+                                    <span className="font-extrabold text-emerald-900 flex items-center gap-1.5">
+                                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+                                      進行中・{ACTION_LABELS[sess.action_type]?.text || '限時點名'}
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-full bg-amber-300/90 text-slate-900 font-mono font-black text-[11px]">
+                                      剩餘 {formatCountdown(remainSec)}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveModal({ course, session: sess })}
+                                      className="flex-1 py-1.5 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center justify-center gap-1 shadow-sm transition"
+                                    >
+                                      <span className="material-symbols-rounded text-[16px]">
+                                        open_in_full
+                                      </span>
+                                      <span>重開 QR 投影（{sess.short_code}）</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleExtendSession(sess)}
+                                      className="py-1.5 px-2.5 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-bold transition"
+                                      title="延長此場次 5 分鐘"
+                                    >
+                                      +5分
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCloseSessionEarly(sess)}
+                                      className="py-1.5 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold flex items-center gap-0.5 transition"
+                                      title="立即關閉此場次短網址"
+                                    >
+                                      <span className="material-symbols-rounded text-[15px]">
+                                        stop_circle
+                                      </span>
+                                      <span>提前結束</span>
+                                    </button>
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
+                        )
+                      })()}
                     </div>
 
                     {/* 核心操作按鈕列（支援限時掃碼、人工留痕補登、防偽核銷 PDF 與 Excel 雙軌匯出） */}
@@ -1488,7 +1579,7 @@ export default function DashboardPage() {
                 className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1"
               >
                 <span className="material-symbols-rounded text-[18px]">close_fullscreen</span>
-                關閉投影視窗（背景繼續計時）
+                縮小回後台（背景繼續計時・隨時可重開）
               </button>
             </div>
 
@@ -1551,7 +1642,7 @@ export default function DashboardPage() {
                   <div className="flex items-center justify-center gap-2.5 mt-3">
                     <button
                       type="button"
-                      onClick={handleExtendSession}
+                      onClick={() => handleExtendSession()}
                       className="px-4 py-2 rounded-xl bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-extrabold shadow-sm flex items-center gap-1 transition"
                     >
                       <span className="material-symbols-rounded text-[17px]">more_time</span>
@@ -1560,7 +1651,7 @@ export default function DashboardPage() {
                     {!isSessionExpired && (
                       <button
                         type="button"
-                        onClick={handleCloseSessionEarly}
+                        onClick={() => handleCloseSessionEarly()}
                         className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-sm flex items-center gap-1 transition"
                       >
                         <span className="material-symbols-rounded text-[17px]">stop_circle</span>
